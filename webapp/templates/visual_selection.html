@@ -1,0 +1,1208 @@
+{% extends "base.html" %}
+{% block title %}Selección Visual · {{ job.title[:50] }}{% endblock %}
+{% block content %}
+
+{# ──────────────────────────────────────────────────── #}
+{# Job header                                           #}
+{# ──────────────────────────────────────────────────── #}
+
+<div class="vs-header">
+  <a href="/queue" class="back-link">← Cola</a>
+  <h1 class="vs-title">{{ job.title }}</h1>
+
+  <div class="vs-meta">
+    <span class="badge {{ job.status }}">{{ job.status }}</span>
+    {% set opts = job.options or {} %}
+    <span class="hint">{{ opts.narrative_mode or "anchor_camera" | replace("_"," ") }}
+      · {{ opts.scene_count or 3 }} escenas
+      · {{ opts.video_model or "seedance-2-pro" }}</span>
+  </div>
+
+  {# Progress + Generate CTA #}
+  <div class="vs-gate" id="vs-gate">
+    <div class="vs-progress" id="vs-progress">
+      Cargando estado…
+    </div>
+    <button class="vs-generate-btn" id="vs-generate-btn" disabled
+            onclick="triggerVideoGeneration()">
+      🎬 Generar Video
+    </button>
+  </div>
+
+  {# Gate blockers (shown inline when generation is attempted) #}
+  <div class="vs-blockers" id="vs-blockers" style="display:none"></div>
+</div>
+
+{# ──────────────────────────────────────────────────── #}
+{# Scene cards                                          #}
+{# ──────────────────────────────────────────────────── #}
+
+<div class="vs-scenes" id="vs-scenes">
+  {% set sorted_scenes = scenes.items() | sort %}
+  {% for scene_id, scene in sorted_scenes %}
+  {% if scene is mapping %}
+
+  {% set approval = scene.visual_approval_status or "pending" %}
+  {% set cands = scene.image_candidates or [] %}
+
+  <section class="vs-scene-card {{ approval }}" id="scene-{{ scene_id }}"
+           data-scene-id="{{ scene_id }}">
+
+    {# Scene title row #}
+    <div class="vs-scene-head">
+      <div class="vs-scene-label">
+        <span class="vs-scene-id">{{ scene_id.replace("_"," ").title() }}</span>
+        <span class="vs-type-badge type-{{ scene.scene_type or 'event' }}">
+          {{ (scene.scene_type or "event").replace("_"," ") }}
+        </span>
+        <span class="badge {{ approval }}" id="status-{{ scene_id }}">{{ approval }}</span>
+      </div>
+      <div class="vs-scene-actions">
+        <button class="btn-sm btn-secondary"
+                onclick="openRegenPanel('{{ scene_id }}')">
+          🔄 Regen
+        </button>
+        <label class="btn-sm btn-secondary upload-label">
+          📤 Subir
+          <input type="file" accept="image/jpeg,image/png,image/webp"
+                 style="display:none"
+                 onchange="uploadImage('{{ scene_id }}', this)">
+        </label>
+      </div>
+    </div>
+
+    {# Visual prompt — collapsible inline edit #}
+    <details class="vs-prompt-details" id="prompt-details-{{ scene_id }}">
+      <summary class="vs-prompt-summary">
+        <span class="vs-prompt-label">Prompt visual</span>
+        <span class="vs-prompt-preview" id="prompt-preview-{{ scene_id }}">
+          {{ scene.visual_prompt[:100] }}{% if scene.visual_prompt | length > 100 %}…{% endif %}
+        </span>
+      </summary>
+      <div class="vs-prompt-editor">
+        <textarea id="prompt-text-{{ scene_id }}"
+                  class="vs-textarea" rows="4"
+                  placeholder="Describe la imagen…">{{ scene.visual_prompt or "" }}</textarea>
+        <textarea id="neg-text-{{ scene_id }}"
+                  class="vs-textarea vs-textarea-small" rows="2"
+                  placeholder="Negative prompt (opcional)…">{{ scene.negative_prompt or "" }}</textarea>
+        <div class="vs-prompt-actions">
+          <button class="btn-sm btn-secondary"
+                  onclick="cancelPromptEdit('{{ scene_id }}')">Cancelar</button>
+          <button class="btn-sm btn-primary"
+                  onclick="savePrompt('{{ scene_id }}')">Guardar prompt</button>
+        </div>
+      </div>
+    </details>
+
+    {# Regeneration panel (hidden by default) #}
+    <div class="vs-regen-panel" id="regen-panel-{{ scene_id }}" style="display:none">
+      <div class="vs-regen-inner">
+        <label class="hint">Variantes: <strong id="regen-count-label-{{ scene_id }}">1</strong></label>
+        <input type="range" min="1" max="4" value="1"
+               id="regen-count-{{ scene_id }}"
+               oninput="document.getElementById('regen-count-label-{{ scene_id }}').textContent=this.value"
+               class="vs-range">
+        <textarea class="vs-textarea vs-textarea-small" rows="2"
+                  id="regen-prompt-{{ scene_id }}"
+                  placeholder="Prompt opcional (deja en blanco para usar el prompt actual)…"></textarea>
+        <div class="vs-regen-btns">
+          <button class="btn-sm btn-secondary"
+                  onclick="closeRegenPanel('{{ scene_id }}')">Cancelar</button>
+          <button class="btn-sm btn-primary"
+                  onclick="regenScene('{{ scene_id }}')">🔄 Generar</button>
+        </div>
+      </div>
+    </div>
+
+    {# Candidates grid #}
+    {% if cands %}
+    <div class="vs-candidates" id="candidates-{{ scene_id }}">
+      {% for cand in cands %}
+      {% set cid = cand.candidate_id %}
+      {% set is_approved = cand.approved %}
+      {% set is_rejected = cand.rejected %}
+      {% set is_failed = cand.source == "failed" %}
+      {% set is_og = cand.source in ("news_og", "news_ddg") %}
+      {% set q = cand.quality_checks or {} %}
+
+      <div class="vs-cand {{ 'approved' if is_approved else 'rejected' if is_rejected else 'failed' if is_failed else 'og' if is_og else '' }}"
+           id="cand-{{ cid }}">
+
+        {# Image thumbnail #}
+        {% if cand.image_path and not is_failed %}
+          {% set fname = cand.image_path.split('/')[-1] %}
+          <div class="vs-cand-img-wrap">
+            <img class="vs-cand-img"
+                 src="/job/{{ job_id }}/image/{{ fname }}"
+                 alt="Candidato {{ loop.index }}"
+                 loading="lazy"
+                 onerror="this.parentElement.innerHTML='<div class=vs-img-err>No disponible</div>'">
+            {% if is_approved %}
+              <span class="vs-cand-badge approved-badge">✓ Aprobada</span>
+            {% elif is_rejected %}
+              <span class="vs-cand-badge rejected-badge">✗ Rechazada</span>
+            {% endif %}
+          </div>
+        {% elif is_failed %}
+          <div class="vs-cand-img-wrap">
+            <div class="vs-img-err">❌ Error de generación</div>
+          </div>
+        {% else %}
+          <div class="vs-cand-img-wrap">
+            <div class="vs-img-placeholder">⏳ Generando…</div>
+          </div>
+        {% endif %}
+
+        {# Candidate meta #}
+        <div class="vs-cand-meta">
+          <div class="vs-cand-row">
+            {# Quality score #}
+            {% set qs = cand.quality_score or 0 %}
+            <span class="vs-quality {{ 'ok' if qs >= 0.7 else 'warn' if qs >= 0.4 else 'bad' }}">
+              {{ "%.0f"|format(qs * 100) }}%
+            </span>
+            {# Source badge #}
+            <span class="vs-source-badge source-{{ cand.source or 'unknown' }}">
+              {{ {"flux_generated":"FLUX","flux_canny":"FLUX Canny","uploaded":"Subida","news_og":"og:image","news_ddg":"DDG","fallback":"Fallback","failed":"Error"}.get(cand.source, cand.source) }}
+            </span>
+            {# Resolution #}
+            {% if q.resolution_w %}
+              <span class="hint" style="font-size:11px">{{ q.resolution_w }}×{{ q.resolution_h }}</span>
+            {% endif %}
+          </div>
+
+          {# Rights warning (og:image) #}
+          {% if cand.rights_warning %}
+            <div class="vs-rights-warn">
+              ⚠️ <strong>Derechos:</strong> {{ cand.rights_warning }}
+            </div>
+          {% endif %}
+
+          {# Quality blockers #}
+          {% if q and not q.get('approved_for_video', True) %}
+            {% set blockers = q.blockers if q.blockers is defined else [] %}
+            {% if blockers %}
+            <details class="vs-quality-details">
+              <summary class="hint" style="cursor:pointer;font-size:12px">
+                ⚠️ {{ blockers|length }} problema(s) de calidad
+              </summary>
+              <ul class="vs-blockers-list">
+                {% for b in blockers %}
+                  <li>{{ b }}</li>
+                {% endfor %}
+              </ul>
+            </details>
+            {% endif %}
+          {% endif %}
+
+          {# Rejection reason #}
+          {% if is_rejected and cand.rejection_reason %}
+            <div class="vs-rejection-reason">Motivo: {{ cand.rejection_reason }}</div>
+          {% endif %}
+
+          {# Action buttons #}
+          {% if not is_failed %}
+          <div class="vs-cand-actions">
+            {% if not is_approved and not is_rejected %}
+              <button class="btn-sm btn-approve"
+                      onclick="approveCandidate('{{ scene_id }}', '{{ cid }}', {{ 'true' if is_og else 'false' }})">
+                ✓ Aprobar
+              </button>
+              <button class="btn-sm btn-reject"
+                      onclick="rejectCandidate('{{ scene_id }}', '{{ cid }}')">
+                ✗ Rechazar
+              </button>
+            {% elif is_approved %}
+              <button class="btn-sm btn-secondary"
+                      onclick="rejectCandidate('{{ scene_id }}', '{{ cid }}')">
+                Cambiar selección
+              </button>
+            {% elif is_rejected %}
+              <button class="btn-sm btn-secondary"
+                      onclick="approveCandidate('{{ scene_id }}', '{{ cid }}', {{ 'true' if is_og else 'false' }})">
+                Recuperar
+              </button>
+            {% endif %}
+          </div>
+          {% endif %}
+
+        </div>{# /vs-cand-meta #}
+      </div>{# /vs-cand #}
+      {% endfor %}
+    </div>{# /vs-candidates #}
+
+    {# Generating spinner (shown while regen is in flight) #}
+    <div class="vs-generating" id="generating-{{ scene_id }}" style="display:none">
+      <span class="vs-spinner"></span> Generando variante(s)…
+    </div>
+
+    {% else %}
+    {# No candidates yet #}
+    <div class="vs-no-candidates" id="candidates-{{ scene_id }}">
+      <p class="hint">Sin candidatos aún.</p>
+      <button class="btn-sm btn-primary" onclick="openRegenPanel('{{ scene_id }}')">
+        🎨 Generar primera imagen
+      </button>
+    </div>
+    <div class="vs-generating" id="generating-{{ scene_id }}" style="display:none">
+      <span class="vs-spinner"></span> Generando…
+    </div>
+    {% endif %}
+
+  </section>
+
+  {% endif %}
+  {% endfor %}
+</div>{# /vs-scenes #}
+
+{# Rights acceptance modal #}
+<div class="vs-modal-overlay" id="rights-modal" style="display:none"
+     onclick="if(event.target===this)closeRightsModal()">
+  <div class="vs-modal">
+    <h3>⚠️ Confirmar uso de imagen externa</h3>
+    <p>Esta imagen proviene de una fuente externa (og:image o búsqueda web).
+       Al aprobarla confirmas que tienes los derechos para usarla en este video
+       o que el uso es de buena fe editorial.</p>
+    <p class="hint" id="rights-modal-source"></p>
+    <div class="vs-modal-btns">
+      <button class="btn-sm btn-secondary" onclick="closeRightsModal()">Cancelar</button>
+      <button class="btn-sm btn-approve" id="rights-confirm-btn">
+        Aceptar y aprobar
+      </button>
+    </div>
+  </div>
+</div>
+
+{# Reject reason modal #}
+<div class="vs-modal-overlay" id="reject-modal" style="display:none"
+     onclick="if(event.target===this)closeRejectModal()">
+  <div class="vs-modal">
+    <h3>¿Por qué rechazas esta imagen?</h3>
+    <textarea class="vs-textarea" id="reject-reason-input" rows="3"
+              placeholder="Ej: sujeto incorrecto, baja calidad, texto visible…"></textarea>
+    <div class="vs-modal-btns">
+      <button class="btn-sm btn-secondary" onclick="closeRejectModal()">Cancelar</button>
+      <button class="btn-sm btn-reject" id="reject-confirm-btn">
+        ✗ Confirmar rechazo
+      </button>
+    </div>
+  </div>
+</div>
+
+{# Toast notification #}
+<div class="vs-toast" id="vs-toast"></div>
+
+
+{# ──────────────────────────────────────────────────── #}
+{# Inline CSS for Visual Selection                      #}
+{# ──────────────────────────────────────────────────── #}
+<style>
+/* ---- Layout ---- */
+.vs-header {
+  margin-bottom: 24px;
+}
+.back-link {
+  display: inline-block;
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.vs-title {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 0 0 10px;
+  line-height: 1.2;
+}
+.vs-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+/* ---- Gate / Generate CTA ---- */
+.vs-gate {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  box-shadow: var(--shadow-sm);
+  flex-wrap: wrap;
+}
+.vs-progress {
+  font-size: 14px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.vs-progress .all-done {
+  color: var(--ok);
+}
+.vs-generate-btn {
+  background: var(--ok);
+  color: white;
+  border: 0;
+  padding: 12px 22px;
+  font-size: 15px;
+  font-weight: 700;
+  border-radius: var(--r-inner);
+  letter-spacing: 0.01em;
+  transition: background 120ms ease, transform 100ms ease, opacity 120ms ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vs-generate-btn:disabled {
+  background: var(--surface-2);
+  color: var(--ink-3);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+.vs-generate-btn:not(:disabled):active { transform: scale(0.97); }
+.vs-generate-btn:not(:disabled):hover { background: #3d7040; }
+
+/* ---- Blocker list ---- */
+.vs-blockers {
+  margin-top: 12px;
+  background: var(--bad-soft);
+  border-radius: var(--r-inner);
+  padding: 14px 16px;
+  border: 1px solid rgba(183,71,47,0.15);
+}
+.vs-blockers h4 { margin: 0 0 8px; font-size: 14px; color: var(--bad); }
+.vs-blockers ul { margin: 0; padding: 0 0 0 16px; }
+.vs-blockers li { font-size: 13px; color: var(--ink-2); padding: 2px 0; }
+
+/* ---- Scene cards ---- */
+.vs-scenes { display: grid; gap: 20px; }
+
+.vs-scene-card {
+  background: var(--surface);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+  padding: 18px 18px 14px;
+  transition: border-color 200ms ease;
+}
+.vs-scene-card.approved { border-left: 4px solid var(--ok); }
+.vs-scene-card.rejected { border-left: 4px solid var(--bad); opacity: 0.85; }
+.vs-scene-card.needs_regen { border-left: 4px solid var(--warn); }
+.vs-scene-card.needs_upload { border-left: 4px solid var(--gold); }
+
+.vs-scene-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.vs-scene-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.vs-scene-id {
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+.vs-scene-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Scene type badges */
+.vs-type-badge {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  text-transform: uppercase;
+}
+.type-anchor_open, .type-anchor_close {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.type-event { background: var(--gold-soft); color: var(--gold); }
+.type-broll { background: var(--surface-2); color: var(--ink-3); }
+
+/* Status badges extra */
+.badge.awaiting_visual_approval { background: var(--warn-soft); color: var(--warn); }
+.badge.approved { background: var(--ok-soft); color: var(--ok); }
+.badge.rejected { background: var(--bad-soft); color: var(--bad); }
+.badge.needs_regen { background: var(--warn-soft); color: var(--warn); }
+.badge.needs_upload { background: var(--gold-soft); color: var(--gold); }
+.badge.pending { background: var(--surface-2); color: var(--ink-3); }
+.badge.image_generating { background: var(--primary-soft); color: var(--primary); }
+
+/* ---- Prompt collapsible ---- */
+.vs-prompt-details {
+  margin-bottom: 14px;
+  background: var(--surface-2);
+  border-radius: var(--r-inner);
+  border: 1px solid var(--border);
+}
+.vs-prompt-summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.vs-prompt-summary::-webkit-details-marker { display: none; }
+.vs-prompt-label {
+  font-weight: 700;
+  color: var(--ink-2);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+.vs-prompt-preview {
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+.vs-prompt-editor {
+  padding: 0 14px 14px;
+  display: grid;
+  gap: 8px;
+}
+.vs-prompt-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ---- Regen panel ---- */
+.vs-regen-panel {
+  background: var(--surface-2);
+  border-radius: var(--r-inner);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+.vs-regen-inner {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+.vs-regen-btns {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.vs-range { width: 100%; accent-color: var(--primary); }
+
+/* ---- Candidates grid ---- */
+.vs-candidates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.vs-cand {
+  border-radius: var(--r-inner);
+  border: 2px solid var(--border);
+  overflow: hidden;
+  transition: border-color 200ms ease, opacity 200ms ease;
+  background: var(--surface-2);
+}
+.vs-cand.approved { border-color: var(--ok); box-shadow: 0 0 0 3px rgba(79,140,83,0.15); }
+.vs-cand.rejected { opacity: 0.5; border-color: var(--border); }
+.vs-cand.failed { border-color: var(--bad); opacity: 0.7; }
+.vs-cand.og { border-color: var(--warn); }
+
+/* Candidate image */
+.vs-cand-img-wrap {
+  position: relative;
+  background: var(--surface-2);
+  aspect-ratio: 9/16;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vs-cand-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.vs-cand-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+.approved-badge { background: var(--ok); color: white; }
+.rejected-badge { background: rgba(0,0,0,0.5); color: white; }
+
+.vs-img-err, .vs-img-placeholder {
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: center;
+  padding: 24px 12px;
+  line-height: 1.4;
+}
+.vs-img-err { color: var(--bad); }
+
+/* Candidate meta */
+.vs-cand-meta {
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+.vs-cand-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vs-quality {
+  font-size: 12px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+}
+.vs-quality.ok { background: var(--ok-soft); color: var(--ok); }
+.vs-quality.warn { background: var(--warn-soft); color: var(--warn); }
+.vs-quality.bad { background: var(--bad-soft); color: var(--bad); }
+
+.vs-source-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  text-transform: uppercase;
+}
+.source-flux_generated, .source-flux_canny { background: var(--primary-soft); color: var(--primary); }
+.source-uploaded { background: var(--gold-soft); color: var(--gold); }
+.source-news_og, .source-news_ddg { background: var(--warn-soft); color: var(--warn); }
+.source-failed { background: var(--bad-soft); color: var(--bad); }
+.source-unknown { background: var(--surface-2); color: var(--ink-3); }
+
+.vs-rights-warn {
+  font-size: 12px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  padding: 6px 10px;
+  border-radius: 8px;
+  line-height: 1.4;
+}
+.vs-quality-details summary { user-select: none; }
+.vs-blockers-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+.vs-blockers-list li { font-size: 11px; color: var(--ink-2); padding: 1px 0; }
+
+.vs-rejection-reason {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-style: italic;
+}
+
+.vs-cand-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+/* Generating spinner */
+.vs-generating {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 14px 0 4px;
+}
+.vs-spinner {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--primary-soft);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* No candidates state */
+.vs-no-candidates {
+  padding: 20px 0 8px;
+  text-align: center;
+}
+
+/* ---- Shared buttons ---- */
+.btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: var(--r-inner);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background 100ms ease, transform 80ms ease, opacity 120ms ease;
+  font-family: inherit;
+  white-space: nowrap;
+}
+.btn-sm:active { transform: scale(0.96); }
+.btn-sm:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn-primary { background: var(--primary); color: white; }
+.btn-primary:hover { background: var(--ink); }
+.btn-secondary { background: var(--surface-2); color: var(--ink-2); }
+.btn-secondary:hover { background: rgba(0,0,0,0.06); }
+.btn-approve { background: var(--ok); color: white; }
+.btn-approve:hover { background: #3d7040; }
+.btn-reject { background: var(--bad-soft); color: var(--bad); }
+.btn-reject:hover { background: rgba(183,71,47,0.15); }
+
+.upload-label { cursor: pointer; }
+
+/* ---- Textarea ---- */
+.vs-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-inner);
+  font-size: 13px;
+  font-family: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  resize: vertical;
+  line-height: 1.5;
+  min-height: 60px;
+}
+.vs-textarea:focus { outline: 2px solid var(--primary); border-color: transparent; }
+.vs-textarea-small { min-height: 44px; }
+
+/* ---- Modals ---- */
+.vs-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.4);
+  backdrop-filter: blur(4px);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.vs-modal {
+  background: var(--surface);
+  border-radius: var(--r-card);
+  padding: 24px 22px;
+  max-width: 420px;
+  width: 100%;
+  box-shadow: var(--shadow-lg);
+  display: grid;
+  gap: 12px;
+}
+.vs-modal h3 { margin: 0; font-size: 18px; }
+.vs-modal p { margin: 0; font-size: 14px; color: var(--ink-2); }
+.vs-modal-btns {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ---- Toast ---- */
+.vs-toast {
+  position: fixed;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%) translateY(80px);
+  background: var(--ink);
+  color: var(--bg);
+  padding: 10px 20px;
+  border-radius: var(--r-pill);
+  font-size: 14px;
+  font-weight: 600;
+  z-index: 200;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms ease, transform 200ms ease;
+  white-space: nowrap;
+}
+.vs-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+</style>
+
+
+{# ──────────────────────────────────────────────────── #}
+{# JavaScript                                           #}
+{# ──────────────────────────────────────────────────── #}
+<script>
+'use strict';
+
+const JOB_ID = {{ job_id | tojson }};
+let _rejectTarget = null;   // {sceneId, candidateId}
+let _rightsTarget  = null;  // {sceneId, candidateId}
+let _pollTimer     = null;
+let _pollingScenes = new Set();  // scene IDs currently being regenerated
+
+// ── Utilities ────────────────────────────────────────
+
+function toast(msg, duration = 2800) {
+  const el = document.getElementById('vs-toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), duration);
+}
+
+async function apiFetch(path, opts = {}) {
+  const defaults = {
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+  };
+  const res = await fetch(path, { ...defaults, ...opts });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(json.detail || json.message || 'Error'), { body: json, status: res.status });
+  return json;
+}
+
+// ── Gate status refresh ───────────────────────────────
+
+async function refreshGateStatus() {
+  try {
+    const data = await apiFetch(`/api/job/${JOB_ID}/visuals`);
+    const pending = data.scenes_pending_approval;
+    const total   = Object.keys(data.scenes || {}).length;
+    const approved = total - pending;
+    const prog = document.getElementById('vs-progress');
+    const btn  = document.getElementById('vs-generate-btn');
+    if (data.all_approved) {
+      prog.innerHTML = `<span class="all-done">✓ Todas las escenas aprobadas (${approved}/${total})</span>`;
+      btn.disabled = false;
+    } else {
+      prog.textContent = `${approved} / ${total} escenas aprobadas — faltan ${pending}`;
+      btn.disabled = true;
+    }
+  } catch(e) {
+    console.warn('refreshGateStatus:', e);
+  }
+}
+
+// ── Prompt editing ────────────────────────────────────
+
+function cancelPromptEdit(sceneId) {
+  const details = document.getElementById(`prompt-details-${sceneId}`);
+  if (details) details.open = false;
+}
+
+async function savePrompt(sceneId) {
+  const prompt = document.getElementById(`prompt-text-${sceneId}`).value.trim();
+  const neg    = document.getElementById(`neg-text-${sceneId}`).value.trim();
+  if (!prompt) { toast('⚠️ El prompt no puede estar vacío'); return; }
+  try {
+    const data = await apiFetch(
+      `/api/job/${JOB_ID}/scene/${sceneId}/prompt`,
+      { method: 'PATCH', body: JSON.stringify({ visual_prompt: prompt, negative_prompt: neg || null }) }
+    );
+    // Update preview text
+    const preview = document.getElementById(`prompt-preview-${sceneId}`);
+    if (preview) preview.textContent = prompt.length > 100 ? prompt.slice(0,100)+'…' : prompt;
+    // Update status badge
+    updateSceneStatus(sceneId, data.visual_approval_status);
+    cancelPromptEdit(sceneId);
+    toast('Prompt guardado — regenera la imagen para aplicar los cambios');
+  } catch(e) {
+    toast(`❌ Error: ${e.message}`);
+  }
+}
+
+// ── Regen panel ───────────────────────────────────────
+
+function openRegenPanel(sceneId) {
+  document.getElementById(`regen-panel-${sceneId}`).style.display = '';
+}
+function closeRegenPanel(sceneId) {
+  document.getElementById(`regen-panel-${sceneId}`).style.display = 'none';
+  document.getElementById(`regen-prompt-${sceneId}`).value = '';
+  document.getElementById(`regen-count-${sceneId}`).value = 1;
+  document.getElementById(`regen-count-label-${sceneId}`).textContent = '1';
+}
+
+async function regenScene(sceneId) {
+  const variants = parseInt(document.getElementById(`regen-count-${sceneId}`).value, 10);
+  const overridePrompt = document.getElementById(`regen-prompt-${sceneId}`).value.trim() || null;
+  closeRegenPanel(sceneId);
+  showGenerating(sceneId, true);
+  try {
+    await apiFetch(
+      `/api/job/${JOB_ID}/scene/${sceneId}/image/generate`,
+      { method: 'POST', body: JSON.stringify({ variants, override_prompt: overridePrompt }) }
+    );
+    toast(`🎨 Generando ${variants} variante(s) para ${sceneId}…`);
+    _pollingScenes.add(sceneId);
+    startPollingIfNeeded();
+  } catch(e) {
+    showGenerating(sceneId, false);
+    toast(`❌ Error: ${e.message}`);
+  }
+}
+
+// ── Image upload ──────────────────────────────────────
+
+async function uploadImage(sceneId, input) {
+  const file = input.files[0];
+  if (!file) return;
+  input.value = '';  // reset so same file can be re-uploaded
+
+  const formData = new FormData();
+  formData.append('file', file);
+  showGenerating(sceneId, true);
+  try {
+    const res = await fetch(
+      `/api/job/${JOB_ID}/scene/${sceneId}/image/upload`,
+      { method: 'POST', body: formData, credentials: 'same-origin' }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Upload failed');
+    toast(data.blocked ? '⚠️ Imagen subida con problemas de calidad' : '✓ Imagen subida correctamente');
+    await reloadSceneCandidates(sceneId);
+  } catch(e) {
+    toast(`❌ ${e.message}`);
+  } finally {
+    showGenerating(sceneId, false);
+  }
+}
+
+// ── Approve ───────────────────────────────────────────
+
+function approveCandidate(sceneId, candidateId, isOg) {
+  if (isOg) {
+    // Show rights confirmation modal
+    _rightsTarget = { sceneId, candidateId };
+    document.getElementById('rights-modal-source').textContent =
+      'Candidato: ' + candidateId;
+    document.getElementById('rights-modal').style.display = '';
+    document.getElementById('rights-confirm-btn').onclick = () => {
+      closeRightsModal();
+      doApprove(sceneId, candidateId);
+    };
+  } else {
+    doApprove(sceneId, candidateId);
+  }
+}
+
+function closeRightsModal() {
+  document.getElementById('rights-modal').style.display = 'none';
+  _rightsTarget = null;
+}
+
+async function doApprove(sceneId, candidateId) {
+  try {
+    const data = await apiFetch(
+      `/api/job/${JOB_ID}/scene/${sceneId}/image/approve`,
+      { method: 'POST', body: JSON.stringify({ candidate_id: candidateId }) }
+    );
+    toast('✓ Imagen aprobada');
+    updateSceneStatus(sceneId, 'approved');
+    await refreshGateStatus();
+    await reloadSceneCandidates(sceneId);
+  } catch(e) {
+    if (e.status === 422) {
+      const blockers = (e.body.blockers || []).join('\n• ');
+      toast(`❌ Calidad insuficiente:\n• ${blockers}`, 5000);
+    } else {
+      toast(`❌ ${e.message}`);
+    }
+  }
+}
+
+// ── Reject ────────────────────────────────────────────
+
+function rejectCandidate(sceneId, candidateId) {
+  _rejectTarget = { sceneId, candidateId };
+  document.getElementById('reject-reason-input').value = '';
+  document.getElementById('reject-modal').style.display = '';
+  document.getElementById('reject-confirm-btn').onclick = async () => {
+    const reason = document.getElementById('reject-reason-input').value.trim();
+    closeRejectModal();
+    try {
+      await apiFetch(
+        `/api/job/${JOB_ID}/scene/${sceneId}/image/reject`,
+        { method: 'POST', body: JSON.stringify({ candidate_id: candidateId, reason }) }
+      );
+      toast('✗ Imagen rechazada');
+      updateSceneStatus(sceneId, 'rejected');
+      await refreshGateStatus();
+      await reloadSceneCandidates(sceneId);
+    } catch(e) {
+      toast(`❌ ${e.message}`);
+    }
+  };
+}
+
+function closeRejectModal() {
+  document.getElementById('reject-modal').style.display = 'none';
+  _rejectTarget = null;
+}
+
+// ── Video Generation ──────────────────────────────────
+
+async function triggerVideoGeneration(budgetOverride = false) {
+  const btn = document.getElementById('vs-generate-btn');
+  btn.disabled = true;
+  btn.textContent = '⏳ Verificando…';
+  const blockersEl = document.getElementById('vs-blockers');
+  blockersEl.style.display = 'none';
+  blockersEl.innerHTML = '';
+  try {
+    const data = await apiFetch(
+      `/api/job/${JOB_ID}/video/generate`,
+      { method: 'POST', body: JSON.stringify({ budget_override: budgetOverride }) }
+    );
+    toast('🎬 Video en generación — revisa la cola para ver el progreso');
+    btn.textContent = '⏳ Generando video…';
+    // Redirect to queue after a moment
+    setTimeout(() => window.location.href = '/queue', 2000);
+  } catch(e) {
+    btn.disabled = false;
+    btn.textContent = '🎬 Generar Video';
+    if (e.status === 422 && e.body) {
+      const blockers = e.body.blockers || [];
+      const errors   = blockers.filter(b => b.severity === 'error');
+      const warnings = blockers.filter(b => b.severity === 'warning');
+      let html = `<h4>❌ ${errors.length} error(s) bloquean la generación</h4><ul>`;
+      errors.forEach(b => { html += `<li><strong>${b.code}</strong>: ${b.message}</li>`; });
+      html += '</ul>';
+      if (warnings.length) {
+        html += `<p style="margin:8px 0 4px;color:var(--warn);font-size:13px">Advertencias (${warnings.length}):</p><ul>`;
+        warnings.forEach(b => { html += `<li style="color:var(--ink-3)">${b.message}</li>`; });
+        html += '</ul>';
+      }
+      // Budget override button if only budget blocked
+      const budgetErr = errors.filter(b => b.code === 'budget_cap_exceeded');
+      if (budgetErr.length === errors.length) {
+        html += `<div style="margin-top:10px">
+          <button class="btn-sm btn-reject" onclick="triggerVideoGeneration(true)">
+            Sobreescribir presupuesto y generar
+          </button>
+        </div>`;
+      }
+      blockersEl.innerHTML = html;
+      blockersEl.style.display = '';
+    } else {
+      toast(`❌ ${e.message}`);
+    }
+  }
+}
+
+// ── Scene / candidate DOM helpers ─────────────────────
+
+function updateSceneStatus(sceneId, status) {
+  const badge = document.getElementById(`status-${sceneId}`);
+  if (badge) {
+    badge.className = `badge ${status}`;
+    badge.textContent = status;
+  }
+  const card = document.getElementById(`scene-${sceneId}`);
+  if (card) {
+    card.className = card.className.replace(
+      /\b(pending|approved|rejected|needs_regen|needs_upload|image_generating)\b/g, ''
+    ).trim() + ' ' + status;
+  }
+}
+
+function showGenerating(sceneId, visible) {
+  const el = document.getElementById(`generating-${sceneId}`);
+  if (el) el.style.display = visible ? '' : 'none';
+}
+
+async function reloadSceneCandidates(sceneId) {
+  try {
+    const data = await apiFetch(`/api/job/${JOB_ID}/visuals`);
+    const scene = (data.scenes || {})[sceneId];
+    if (!scene) return;
+    const cands = scene.image_candidates || [];
+    updateSceneStatus(sceneId, scene.visual_approval_status || 'pending');
+    renderCandidates(sceneId, cands);
+    showGenerating(sceneId, false);
+    _pollingScenes.delete(sceneId);
+    if (_pollingScenes.size === 0) stopPolling();
+    await refreshGateStatus();
+  } catch(e) {
+    console.warn('reloadSceneCandidates:', e);
+  }
+}
+
+function renderCandidates(sceneId, cands) {
+  const container = document.getElementById(`candidates-${sceneId}`);
+  if (!container) return;
+  if (!cands.length) {
+    container.innerHTML = `<p class="hint">Sin candidatos aún.</p>
+      <button class="btn-sm btn-primary" onclick="openRegenPanel('${sceneId}')">
+        🎨 Generar primera imagen</button>`;
+    container.className = 'vs-no-candidates';
+    return;
+  }
+  container.className = 'vs-candidates';
+  container.innerHTML = cands.map(cand => buildCandidateHTML(sceneId, cand)).join('');
+}
+
+function buildCandidateHTML(sceneId, cand) {
+  const cid       = cand.candidate_id;
+  const isApproved = cand.approved;
+  const isRejected = cand.rejected;
+  const isFailed   = cand.source === 'failed';
+  const isOg       = ['news_og','news_ddg'].includes(cand.source);
+  const q          = cand.quality_checks || {};
+  const qs         = cand.quality_score || 0;
+  const qClass     = qs >= 0.7 ? 'ok' : qs >= 0.4 ? 'warn' : 'bad';
+  const fname      = (cand.image_path || '').split('/').pop();
+  const sourceLabels = {
+    flux_generated:'FLUX', flux_canny:'FLUX Canny', uploaded:'Subida',
+    news_og:'og:image', news_ddg:'DDG', fallback:'Fallback', failed:'Error'
+  };
+
+  let candClass = 'vs-cand';
+  if (isApproved) candClass += ' approved';
+  else if (isRejected) candClass += ' rejected';
+  else if (isFailed) candClass += ' failed';
+  else if (isOg) candClass += ' og';
+
+  let imgHtml;
+  if (fname && !isFailed) {
+    imgHtml = `<div class="vs-cand-img-wrap">
+      <img class="vs-cand-img" src="/job/${JOB_ID}/image/${encodeURIComponent(fname)}"
+           alt="Candidato" loading="lazy"
+           onerror="this.parentElement.innerHTML='<div class=vs-img-err>No disponible</div>'">
+      ${isApproved ? '<span class="vs-cand-badge approved-badge">✓ Aprobada</span>' : ''}
+      ${isRejected ? '<span class="vs-cand-badge rejected-badge">✗ Rechazada</span>' : ''}
+    </div>`;
+  } else if (isFailed) {
+    imgHtml = `<div class="vs-cand-img-wrap"><div class="vs-img-err">❌ Error de generación</div></div>`;
+  } else {
+    imgHtml = `<div class="vs-cand-img-wrap"><div class="vs-img-placeholder">⏳</div></div>`;
+  }
+
+  let rightsHtml = '';
+  if (cand.rights_warning) {
+    rightsHtml = `<div class="vs-rights-warn">⚠️ <strong>Derechos:</strong> ${escHtml(cand.rights_warning)}</div>`;
+  }
+
+  let blockerHtml = '';
+  if (q.blockers && q.blockers.length) {
+    const bl = q.blockers.map(b => `<li>${escHtml(b)}</li>`).join('');
+    blockerHtml = `<details class="vs-quality-details">
+      <summary class="hint" style="cursor:pointer;font-size:12px">⚠️ ${q.blockers.length} problema(s)</summary>
+      <ul class="vs-blockers-list">${bl}</ul></details>`;
+  }
+
+  let rejReasonHtml = '';
+  if (isRejected && cand.rejection_reason) {
+    rejReasonHtml = `<div class="vs-rejection-reason">Motivo: ${escHtml(cand.rejection_reason)}</div>`;
+  }
+
+  let actionsHtml = '';
+  if (!isFailed) {
+    if (!isApproved && !isRejected) {
+      actionsHtml = `
+        <button class="btn-sm btn-approve" onclick="approveCandidate('${sceneId}','${cid}',${isOg})">✓ Aprobar</button>
+        <button class="btn-sm btn-reject"  onclick="rejectCandidate('${sceneId}','${cid}')">✗ Rechazar</button>`;
+    } else if (isApproved) {
+      actionsHtml = `<button class="btn-sm btn-secondary" onclick="rejectCandidate('${sceneId}','${cid}')">Cambiar selección</button>`;
+    } else if (isRejected) {
+      actionsHtml = `<button class="btn-sm btn-secondary" onclick="approveCandidate('${sceneId}','${cid}',${isOg})">Recuperar</button>`;
+    }
+  }
+
+  return `<div class="${candClass}" id="cand-${cid}">
+    ${imgHtml}
+    <div class="vs-cand-meta">
+      <div class="vs-cand-row">
+        <span class="vs-quality ${qClass}">${Math.round(qs*100)}%</span>
+        <span class="vs-source-badge source-${cand.source || 'unknown'}">${sourceLabels[cand.source] || cand.source}</span>
+        ${q.resolution_w ? `<span class="hint" style="font-size:11px">${q.resolution_w}×${q.resolution_h}</span>` : ''}
+      </div>
+      ${rightsHtml}${blockerHtml}${rejReasonHtml}
+      ${actionsHtml ? `<div class="vs-cand-actions">${actionsHtml}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ── Polling (for async regen completion) ─────────────
+
+function startPollingIfNeeded() {
+  if (_pollTimer) return;
+  _pollTimer = setInterval(async () => {
+    if (_pollingScenes.size === 0) { stopPolling(); return; }
+    try {
+      const data = await apiFetch(`/api/job/${JOB_ID}/visuals`);
+      for (const sceneId of [..._pollingScenes]) {
+        const scene = (data.scenes || {})[sceneId];
+        if (!scene) continue;
+        const prevCount = (
+          document.getElementById(`candidates-${sceneId}`)?.querySelectorAll('.vs-cand').length || 0
+        );
+        const newCount = (scene.image_candidates || []).length;
+        if (newCount > prevCount) {
+          renderCandidates(sceneId, scene.image_candidates || []);
+          updateSceneStatus(sceneId, scene.visual_approval_status || 'pending');
+          showGenerating(sceneId, false);
+          _pollingScenes.delete(sceneId);
+          toast(`✓ Nueva imagen lista para ${sceneId}`);
+        }
+      }
+      if (_pollingScenes.size === 0) {
+        stopPolling();
+        await refreshGateStatus();
+      }
+    } catch(e) {
+      console.warn('poll:', e);
+    }
+  }, 4000);
+}
+
+function stopPolling() {
+  if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+}
+
+// ── Init ──────────────────────────────────────────────
+
+document.addEventListener('DOMContentLoaded', async () => {
+  await refreshGateStatus();
+});
+</script>
+
+{% endblock %}
