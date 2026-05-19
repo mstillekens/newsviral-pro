@@ -338,15 +338,28 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 elif scraped_ref:
                     prompts[key]["reference_image_url"] = scraped_ref.url
 
-            # Gender-matched voice (with optional cloned override).
-            voice_id = pick_voice_id_for(anchor, dict(os.environ))
-            prompts["voice_params"] = {"voice_id": voice_id, "language_boost": "Spanish"}
+            # Voice model selection and params
+            voice_model_setting = settings.get("voice_model", "minimax")
+            if voice_model_setting == "xtts-v2":
+                from brand_style import pick_xtts_reference_for
+                voice_ref = pick_xtts_reference_for(anchor, dict(os.environ))
+                prompts["voice_params"] = {
+                    "voice_reference": voice_ref,
+                    "language": settings.get("xtts_language", "es"),
+                }
+            else:
+                from brand_style import pick_voice_id_for
+                voice_id = pick_voice_id_for(anchor, dict(os.environ))
+                prompts["voice_params"] = {"voice_id": voice_id, "language_boost": "Spanish"}
 
             orch = ReplicateOrchestrator(ReplicateConfig(
                 api_token=os.environ["REPLICATE_API_TOKEN"],
                 enable_video=True,
                 enable_lip_sync=use_lipsync,
                 video_aspect_ratio="9:16" if use_vertical else "16:9",
+                voice_model=voice_model_setting,
+                xtts_language=settings.get("xtts_language", "es"),
+                xtts_cleanup_voice=bool(settings.get("xtts_cleanup_voice", False)),
             ))
             elementos = await orch.orchestrate_parallel(prompts)
             if not await orch.validate_outputs(elementos):
@@ -536,6 +549,7 @@ async def index(request: Request, _: None = Depends(require_auth)):
         "current_mode": settings.get("narrative_mode", DEFAULT_MODE),
         "current_num_scenes": settings.get("num_scenes", 3),
         "current_target_duration": settings.get("target_duration", 30),
+        "current_settings": settings,
     })
 
 
@@ -549,6 +563,9 @@ async def update_settings(
     narrative_mode: str = Form(DEFAULT_MODE),
     num_scenes: str = Form("3"),
     target_duration: str = Form("30"),
+    voice_model: str = Form("minimax"),
+    xtts_language: str = Form("es"),
+    xtts_cleanup_voice: str = Form(""),
 ):
     """Persist generation settings so subsequent /decide calls pick them up."""
     new_style = style if style in STYLE_VARIANTS else "caricature"
@@ -563,6 +580,8 @@ async def update_settings(
         td = 30
     # voiceover_only forcibly disables lipsync regardless of toggle.
     lip = lipsync == "on" and nm != "voiceover_only"
+    vm = voice_model if voice_model in ("minimax", "xtts-v2") else "minimax"
+    lang = xtts_language if xtts_language else "es"
 
     def mut(state):
         state["settings"] = {
@@ -572,6 +591,9 @@ async def update_settings(
             "narrative_mode": nm,
             "num_scenes": ns,
             "target_duration": td,
+            "voice_model": vm,
+            "xtts_language": lang,
+            "xtts_cleanup_voice": xtts_cleanup_voice == "on",
         }
     update_state(mut)
     return RedirectResponse(url="/", status_code=303)

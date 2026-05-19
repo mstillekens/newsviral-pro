@@ -167,6 +167,9 @@ class AnchorCharacter:
     # voice_ids we've verified work on this account.
     voice_id_minimax_default: str = "English_Trustworthy_Man"
     minimax_voice_id: Optional[str] = None  # if user has cloned a voice per anchor
+    # XTTS v2 / ElevenLabs: URL or local path to a 6–30s reference audio clip.
+    # Overridden at runtime by env var XTTS_VOICE_<ANCHOR_ID_UPPER>=<url_or_path>
+    voice_reference_url: str = ""
 
 
 # Uniform colors get baked into every visual description so the brand is
@@ -256,6 +259,22 @@ ANCHORS: List[AnchorCharacter] = [
         closing_line="Aquí seguimos, mi loco. Te platico cuando se ponga más bueno.",
     ),
 ]
+
+
+def pick_xtts_reference_for(anchor: AnchorCharacter, env: dict) -> str:
+    """Return the XTTS v2 reference audio URL/path for this anchor.
+
+    Priority:
+    1. Per-anchor env var: XTTS_VOICE_DON_POLIBRUH=<url_or_local_path>
+    2. Global env var:     XTTS_VOICE=<url_or_local_path>
+    3. Anchor's baked-in voice_reference_url (empty by default)
+    """
+    per_anchor_key = f"XTTS_VOICE_{anchor.id.upper()}"
+    return (
+        (env.get(per_anchor_key) or "").strip()
+        or (env.get("XTTS_VOICE") or "").strip()
+        or anchor.voice_reference_url
+    )
 
 
 def pick_voice_id_for(anchor: AnchorCharacter, env: dict) -> str:

@@ -67,6 +67,27 @@
       <input type="checkbox" name="vertical" value="on" {% if current_vertical %}checked{% endif %}>
       <span>Vertical 9:16 — para Reels/TikTok/celular</span>
     </label>
+    <label class="field-label">
+      <span>Voz</span>
+      <select name="voice_model" id="voice-model-sel">
+        <option value="minimax" {% if (current_settings.voice_model|default('minimax')) == 'minimax' %}selected{% endif %}>MiniMax TTS (default)</option>
+        <option value="xtts-v2" {% if (current_settings.voice_model|default('minimax')) == 'xtts-v2' %}selected{% endif %}>XTTS v2 — clon de voz propio (~$0.09/escena)</option>
+      </select>
+    </label>
+    <div id="xtts-options" style="display:none;padding-left:1rem;border-left:2px solid #9F2241">
+      <label class="field-label">
+        <span>Idioma XTTS</span>
+        <select name="xtts_language">
+          <option value="es" {% if (current_settings.xtts_language|default('es')) == 'es' %}selected{% endif %}>Español (es)</option>
+          <option value="en" {% if (current_settings.xtts_language|default('es')) == 'en' %}selected{% endif %}>English (en)</option>
+        </select>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" name="xtts_cleanup_voice" value="on" {% if current_settings.get('xtts_cleanup_voice') %}checked{% endif %}>
+        <span>Limpiar audio de referencia (denoiser — para grabaciones con micrófono)</span>
+      </label>
+      <p class="hint" style="margin-top:0.25rem">Pon tu archivo de voz en <code>anchor_voices/&lt;anchor_id&gt;.wav</code> o configura <code>XTTS_VOICE_DON_POLIBRUH=https://…</code> en tu .env</p>
+    </div>
     <button type="submit">Guardar ajustes</button>
     <p class="hint">Los próximos videos que generes usarán estos ajustes.</p>
   </form>
@@ -95,6 +116,21 @@
     if (modeSel && lipInput) {
       modeSel.addEventListener('change', sync);
       sync();
+    }
+  })();
+
+  // Show/hide XTTS options based on voice model selection
+  (function() {
+    var voiceSel = document.getElementById('voice-model-sel');
+    var xttsOpts = document.getElementById('xtts-options');
+    function syncVoice() {
+      if (voiceSel && xttsOpts) {
+        xttsOpts.style.display = voiceSel.value === 'xtts-v2' ? 'block' : 'none';
+      }
+    }
+    if (voiceSel) {
+      voiceSel.addEventListener('change', syncVoice);
+      syncVoice();
     }
   })();
 </script>

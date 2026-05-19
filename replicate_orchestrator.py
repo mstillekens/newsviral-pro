@@ -26,6 +26,7 @@ import aiohttp
 import replicate
 
 from spend_logger import record as record_spend
+from voice_uploader import resolve_voice_reference
 
 logging.basicConfig(
     level=logging.INFO,
@@ -56,13 +57,16 @@ class ReplicateConfig:
     video_aspect_ratio: str = "16:9"   # keep horizontal for now; 9:16 is a v2 flag
 
     # Phase 12: lip-sync (Wav2Lip via devxpy/cog-wav2lip)
-    # Only applied to anchor scenes (those with anchor_portrait_url). Scene 2
-    # (the event) doesn't have a person to sync. ~$0.05 per call → ~$0.10
-    # extra per video. Off by default until confirmed not-uncanny on this
-    # specific anchor portrait + style combination.
     enable_lip_sync: bool = False
     lip_sync_model: str = "devxpy/cog-wav2lip"
     timeout_lip_sync_min: int = 8
+
+    # Voice model selection: "minimax" (default) | "xtts-v2" | "elevenlabs"
+    # XTTS v2: voice cloning from a reference audio file (6-30s of clean speech).
+    # Set XTTS_VOICE_<ANCHOR_ID_UPPER> env vars or drop files in anchor_voices/.
+    voice_model: str = "minimax"
+    xtts_language: str = "es"        # BCP-47 language code for XTTS output
+    xtts_cleanup_voice: bool = False  # denoise reference audio (for mic recordings)
 
 
 class RateLimiter:
@@ -558,6 +562,80 @@ class ReplicateOrchestrator:
     }
 
     async def _generate_single_audio(
+        self, script: str, index: int, voice_params: Dict, emotion: str = "auto"
+    ) -> str:
+        """Route TTS to MiniMax or XTTS v2 based on voice_model config."""
+        if self.config.voice_model == "xtts-v2":
+            return await self._generate_single_audio_xtts(script, index, voice_params)
+        return await self._generate_single_audio_minimax(script, index, voice_params, emotion)
+
+    async def _generate_single_audio_xtts(
+        self, script: str, index: int, voice_params: Dict
+    ) -> str:
+        """XTTS v2 (lucataco/xtts-v2) — voice cloning from a reference audio URL.
+
+        voice_params must contain 'voice_reference' (URL or local path).
+        Falls back to MiniMax if no reference is available.
+        """
+        raw_ref = voice_params.get("voice_reference", "")
+        speaker_url = resolve_voice_reference(raw_ref)
+
+        if not speaker_url:
+            logger.warning(
+                f"[AUD-{index+1}] XTTS v2: no voice_reference configured — "
+                "falling back to MiniMax"
+            )
+            emotion = voice_params.get("emotion", "auto")
+            return await self._generate_single_audio_minimax(script, index, voice_params, emotion)
+
+        rl_retries = 0
+        attempt = 0
+        while attempt < self.config.max_retries:
+            try:
+                await self.rate_limiter.acquire()
+                logger.info(
+                    f"🎙  [AUD-{index+1}] XTTS v2 lang={self.config.xtts_language} "
+                    f"ref={speaker_url[:60]} (try {attempt+1}/{self.config.max_retries})"
+                )
+
+                if self.config.skip_replicate:
+                    mock = self.output_dir / f"audio_{index+1}_mock.wav"
+                    mock.touch()
+                    return str(mock)
+
+                output = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self.client.run,
+                        "lucataco/xtts-v2",
+                        input={
+                            "text": script[:3000],
+                            "speaker": speaker_url,
+                            "language": self.config.xtts_language,
+                            "cleanup_voice": self.config.xtts_cleanup_voice,
+                        },
+                    ),
+                    timeout=self.config.timeout_audio_min * 60 + 30,
+                )
+                record_spend("lucataco/xtts-v2", scene=f"escena_{index+1}")
+                local = await self._download_file(output, f"audio_{index+1}.wav")
+                logger.info(f"✅ [AUD-{index+1}] XTTS v2 → {local}")
+                return str(local)
+
+            except Exception as e:
+                if _is_rate_limit_error(e):
+                    rl_retries += 1
+                    if rl_retries > 10:
+                        raise
+                    await _backoff_for_rate_limit(f"AUD-{index+1}", rl_retries)
+                    continue
+                logger.error(f"❌ [AUD-{index+1}] XTTS v2: {e}")
+                attempt += 1
+                if attempt < self.config.max_retries:
+                    await asyncio.sleep(min(2 ** attempt, 60))
+                else:
+                    raise
+
+    async def _generate_single_audio_minimax(
         self, script: str, index: int, voice_params: Dict, emotion: str = "auto"
     ) -> str:
         # If Claude (or the caller) gave us a non-canonical emotion (e.g.
