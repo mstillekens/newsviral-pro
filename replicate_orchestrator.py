@@ -343,6 +343,127 @@ class ReplicateOrchestrator:
         logger.info(f"✅ Image URLs: {len(out)}/{len(prompts)}")
         return out
 
+    async def generate_scene_candidates(
+        self,
+        job_id: str,
+        scene_id: str,
+        prompt: str,
+        negative_prompt: str = "",
+        n_variants: int = 1,
+        reference_image_url: Optional[str] = None,
+        anchor_portrait_url: Optional[str] = None,
+        override_prompt: Optional[str] = None,
+        override_negative: Optional[str] = None,
+    ) -> List[Dict]:
+        """Generate N FLUX candidates for a single scene (Visual Selection Phase A / regen).
+
+        Downloads each image to replicate_outputs/{job_id}/ and runs assess_image().
+        Returns a list of ImageCandidate-compatible dicts (NOT ImageCandidate objects
+        to avoid circular imports — the caller constructs ImageCandidate from the dict).
+
+        Failures on individual variants are logged and skipped (not raised);
+        the caller receives fewer candidates than requested if some fail.
+        """
+        from webapp.validators.image_quality import assess_image as _assess
+        import time as _time
+
+        effective_prompt = override_prompt or prompt
+        effective_negative = override_negative or negative_prompt
+
+        job_output_dir = self.output_dir / job_id
+        job_output_dir.mkdir(parents=True, exist_ok=True)
+
+        source = "flux_canny" if reference_image_url else "flux_generated"
+        model_used = "flux-canny-pro" if reference_image_url else "flux-pro"
+
+        candidates: List[Dict] = []
+        for n in range(n_variants):
+            ts = int(_time.time() * 1000)
+            candidate_id = f"{scene_id}_img_{n}_{ts}"
+            filename = f"{candidate_id}.jpg"
+            try:
+                # Generate image URL (FLUX)
+                image_url = await self._generate_image_url(
+                    effective_prompt,
+                    n,
+                    reference_image_url=reference_image_url,
+                    anchor_portrait_url=anchor_portrait_url,
+                )
+
+                # Download to job-scoped path
+                if image_url.startswith("mock://"):
+                    local_path = Path(image_url[len("mock://"):])
+                    local_path.touch()
+                else:
+                    local_path = await self._download_file(str(image_url), filename)
+                    # _download_file writes to self.output_dir; move to job-scoped dir
+                    target = job_output_dir / filename
+                    if local_path != target and local_path.exists():
+                        import shutil
+                        shutil.move(str(local_path), str(target))
+                        local_path = target
+
+                # Quality assessment
+                quality_result = await asyncio.to_thread(_assess, str(local_path))
+                checks_dict = quality_result.to_dict()
+
+                # Build visual_risks list from blockers + warnings
+                risks = list(quality_result.blockers) + list(quality_result.warnings)
+
+                candidates.append({
+                    "candidate_id": candidate_id,
+                    "scene_id": scene_id,
+                    "image_path": str(local_path),
+                    "image_url": str(image_url),
+                    "source": source,
+                    "why_suggested": (
+                        f"FLUX {'Canny+reference' if reference_image_url else 'text-to-image'} "
+                        f"variant {n+1}/{n_variants}"
+                    ),
+                    "rights_warning": None,
+                    "prompt": effective_prompt,
+                    "negative_prompt": effective_negative,
+                    "model_used": model_used,
+                    "model_params": {
+                        "reference_image_url": reference_image_url,
+                        "variant_index": n,
+                    },
+                    "quality_score": quality_result.quality_score,
+                    "quality_checks": checks_dict,
+                    "visual_risks": risks,
+                    "approved": False,
+                    "rejected": False,
+                    "rejection_reason": None,
+                })
+                logger.info(
+                    f"✅ [CAND] {candidate_id} quality={quality_result.quality_score:.2f} "
+                    f"approved_for_video={quality_result.approved_for_video}"
+                )
+            except Exception as exc:
+                logger.error(f"❌ [CAND] {scene_id} variant {n}: {exc}")
+                # Record a failed candidate so the UI knows something was attempted
+                candidates.append({
+                    "candidate_id": candidate_id,
+                    "scene_id": scene_id,
+                    "image_path": "",
+                    "image_url": "",
+                    "source": "failed",
+                    "why_suggested": f"FLUX variant {n+1}/{n_variants} — generation failed",
+                    "rights_warning": None,
+                    "prompt": effective_prompt,
+                    "negative_prompt": effective_negative,
+                    "model_used": model_used,
+                    "model_params": {},
+                    "quality_score": 0.0,
+                    "quality_checks": {"approved_for_video": False, "error": str(exc)},
+                    "visual_risks": [f"generation_failed: {exc}"],
+                    "approved": False,
+                    "rejected": True,
+                    "rejection_reason": f"Generation failed: {exc}",
+                })
+
+        return candidates
+
     # ----- VIDEO CLIPS (Seedance) -----
 
     async def _animate_single(self, image_url: str, motion_prompt: str, index: int) -> str:
@@ -391,7 +512,12 @@ class ReplicateOrchestrator:
                     "aspect_ratio": self.config.video_aspect_ratio,
                 }
                 if supports_image and image_url and not image_url.startswith("mock://"):
-                    video_inputs["image"] = image_url
+                    # Phase B: local file path — pass Path object so Replicate SDK uploads it.
+                    if Path(image_url).is_file():
+                        video_inputs["image"] = Path(image_url)
+                        logger.info(f"📂 [VID-{index+1}] using local image: {image_url}")
+                    else:
+                        video_inputs["image"] = image_url
                 # Seedance 2.0 generates native audio — we always disable it since we use MiniMax/Gemini TTS
                 if is_seedance2:
                     video_inputs["generate_audio"] = False

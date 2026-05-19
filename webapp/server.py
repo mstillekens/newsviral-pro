@@ -39,10 +39,11 @@ if str(ROOT) not in sys.path:
 import secrets
 from base64 import b64decode
 
-from fastapi import BackgroundTasks, FastAPI, Form, Request, HTTPException, Depends
+from fastapi import BackgroundTasks, FastAPI, File, Form, Request, HTTPException, Depends, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
 
 from news_sources import NewsItem, fetch_google_news, enrich_with_body
 from news_scorer import ScoredItem, load_weights, save_weights, score_items, update_weights_from_feedback
@@ -55,7 +56,8 @@ from video_config import VideoConfig, validate_and_fix, ValidationError
 from run_logger import RunLogger
 from brand_style import STYLE_VARIANTS, ANCHORS, anchor_for, pick_voice_id_for
 from model_router import estimate_cost
-from scene_model import build_scenes_from_script, scenes_to_state_dict
+from scene_model import build_scenes_from_script, scenes_to_state_dict, ImageCandidate
+from webapp.validators.video_gate import can_generate_video, Blocker
 from quality_scorer import score_video, save_quality_report
 from scene_editor import (
     SceneEditorError, apply_scene_update, apply_approve, apply_lock, apply_unlock,
@@ -170,6 +172,8 @@ JOB_STATUSES = {
     "queued", "validating", "scripting", "voice_generating",
     "image_generating", "video_generating", "composing", "audio_qa",
     "cover_generating", "final_qa", "done", "failed", "cancelled", "needs_review",
+    # Visual Selection (Phase 5) — Phase A ends here; Phase B starts from here
+    "awaiting_visual_approval",
     # legacy alias used by older jobs in state.json:
     "running",
 }
@@ -236,6 +240,33 @@ def _is_url_accessible(url: str, timeout: float = 5.0) -> bool:
             return r.status_code < 400
     except Exception:
         return False
+
+
+# ---------- Visual Selection — Pydantic models ----------
+
+class GenerateImageRequest(BaseModel):
+    variants: int = Field(default=1, ge=1, le=4)
+    style_preset: Optional[str] = None
+    override_prompt: Optional[str] = None
+    override_negative: Optional[str] = None
+
+
+class ApproveImageRequest(BaseModel):
+    candidate_id: str
+
+
+class RejectImageRequest(BaseModel):
+    candidate_id: str
+    reason: str = ""
+
+
+class UpdatePromptRequest(BaseModel):
+    visual_prompt: str
+    negative_prompt: Optional[str] = None
+
+
+class VideoGenerateRequest(BaseModel):
+    budget_override: bool = False
 
 
 def _inject_anchor_portrait_for(prompts: Dict[str, Any], anchor_id: str) -> None:
@@ -581,6 +612,492 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
             update_state(mark_fail)
 
 
+# ---------- Visual Selection: Phase A + Phase B ----------
+
+async def run_pipeline_phase_a(job_id: str, item_dict: Dict[str, Any]) -> None:
+    """Phase A: Script → FLUX image candidates → state.json → awaiting_visual_approval.
+
+    Does NOT call Seedance. Ends with status='awaiting_visual_approval' so the
+    operator can review, approve, regenerate, or upload images before spending
+    on video generation.
+    """
+    import json as _json
+    item = NewsItem(**{k: v for k, v in item_dict.items() if k in NewsItem.__dataclass_fields__})
+
+    set_job_status(job_id, "validating", "Validando configuración")
+
+    opts = item_dict.get("_options", {}) or {}
+    try:
+        cfg = validate_and_fix(VideoConfig.from_options_dict(opts))
+    except ValidationError as ve:
+        set_job_status(job_id, "failed", str(ve))
+        def _note_ve(s):
+            s["jobs"][job_id]["error"] = str(ve)
+        update_state(_note_ve)
+        return
+
+    style_name = cfg.style if cfg.style in STYLE_VARIANTS else _env_default_style()
+    if style_name not in STYLE_VARIANTS:
+        style_name = "caricature"
+
+    artifacts_dir = ROOT / "video_output" / "artifacts" / job_id
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    config_snapshot_path = artifacts_dir / "config.json"
+    config_snapshot_path.write_text(
+        _json.dumps(cfg.to_options_dict(), indent=2, ensure_ascii=False)
+    )
+
+    async with GEN_LOCK:
+        try:
+            def mark_started(s):
+                s["jobs"][job_id]["started"] = datetime.now().isoformat()
+            update_state(mark_started)
+
+            # ---- Script phase ----
+            set_job_status(job_id, "scripting", "Generando guión con Claude")
+            anchor = anchor_for(f"{item.title}\n{item.snippet}\n{item.body}")
+            writer = ScriptWriter(
+                model="claude-haiku-4-5",
+                style=style_name,
+                scene_count=cfg.scene_count,
+                narrative_mode=cfg.narrative_mode,
+            )
+            script = await asyncio.to_thread(writer.write, item, anchor)
+
+            script_path = artifacts_dir / "script.json"
+            script_path.write_text(_json.dumps({
+                "news_url": script.news_url,
+                "anchor_id": script.anchor_id,
+                "anchor_name": script.anchor_name,
+                "style": script.style,
+                "narrative_mode": script.narrative_mode,
+                "scene_count": script.scene_count,
+                "scenes": script.scenes,
+            }, indent=2, ensure_ascii=False))
+
+            scene_states = build_scenes_from_script(
+                script.scenes,
+                narrative_mode=cfg.narrative_mode,
+                video_model=cfg.video_model,
+                voice_model=cfg.voice_model,
+                duration_secs=cfg.scene_duration_secs,
+                vertical=cfg.vertical,
+            )
+
+            def _save_scenes_a(s):
+                s["jobs"][job_id]["scenes"] = scenes_to_state_dict(scene_states)
+                s["jobs"][job_id]["run_artifacts"] = {
+                    "config_snapshot": str(config_snapshot_path),
+                    "script_json": str(script_path),
+                }
+                s["jobs"][job_id]["anchor_id"] = anchor.id
+                s["jobs"][job_id]["anchor_name"] = anchor.name
+            update_state(_save_scenes_a)
+
+            # ---- Image candidate generation (FLUX → download → assess) ----
+            set_job_status(job_id, "image_generating", "Generando candidatos de imagen con FLUX")
+
+            orch = ReplicateOrchestrator(ReplicateConfig(
+                api_token=os.environ["REPLICATE_API_TOKEN"],
+                enable_video=False,   # Phase A never calls Seedance
+                narrative_mode=cfg.narrative_mode,
+                voice_model=cfg.voice_model,
+            ))
+
+            prompts_dict = dict(script.scenes)
+            _inject_anchor_portrait_for(prompts_dict, anchor.id)
+
+            # og:image for scene 2 — collected but NOT auto-injected
+            og_image_by_scene: Dict[str, Any] = {}
+            for scene_state in scene_states:
+                sid = scene_state.scene_id
+                scene_data = script.scenes.get(sid, {})
+                if scene_state.scene_type == "event" and item.url:
+                    ref = await asyncio.to_thread(
+                        find_reference_image_with_fallback, item.url, item.title,
+                    )
+                    if ref:
+                        og_image_by_scene[sid] = ref
+
+            # Generate candidates in parallel (one task per scene)
+            async def _gen_scene(ss) -> None:
+                sid = ss.scene_id
+                scene_data = script.scenes.get(sid, {})
+                prompt = scene_data.get("imagen_prompt", "")
+                negative = ""  # TODO Phase 3 prompt builders
+
+                # Anchor portrait URL (if available, skip FLUX entirely)
+                anchor_portrait_url = prompts_dict.get(sid, {}).get("anchor_portrait_url")
+
+                try:
+                    candidates = await orch.generate_scene_candidates(
+                        job_id=job_id,
+                        scene_id=sid,
+                        prompt=prompt,
+                        negative_prompt=negative,
+                        n_variants=1,
+                        anchor_portrait_url=anchor_portrait_url,
+                    )
+                except Exception as exc:
+                    logger.error(f"[PhaseA] {sid} generation failed: {exc}")
+                    candidates = []
+
+                # If there's an og:image, add it as an unapproved candidate with rights warning
+                ref = og_image_by_scene.get(sid)
+                if ref:
+                    from webapp.validators.image_quality import assess_image as _assess
+                    import time as _t
+                    ts = int(_t.time() * 1000)
+                    og_cand_id = f"{sid}_og_{ts}"
+                    try:
+                        og_quality = await asyncio.to_thread(_assess, str(ref.local_path or ""))
+                        og_checks = og_quality.to_dict() if og_quality else {}
+                        og_score = og_quality.quality_score if og_quality else 0.0
+                        og_risks = (list(og_quality.blockers) + list(og_quality.warnings)) if og_quality else []
+                    except Exception:
+                        og_checks, og_score, og_risks = {}, 0.0, []
+                    candidates.append({
+                        "candidate_id": og_cand_id,
+                        "scene_id": sid,
+                        "image_path": str(getattr(ref, "local_path", "") or ""),
+                        "image_url": str(getattr(ref, "url", "") or ""),
+                        "source": "news_og",
+                        "why_suggested": "Imagen og:image del artículo original",
+                        "rights_warning": (
+                            f"Imagen externa — verifica derechos antes de publicar. "
+                            f"Fuente: {getattr(ref, 'source_domain', 'desconocida')}"
+                        ),
+                        "prompt": "",
+                        "negative_prompt": "",
+                        "model_used": "",
+                        "model_params": {"source_url": getattr(ref, "url", "")},
+                        "quality_score": og_score,
+                        "quality_checks": og_checks,
+                        "visual_risks": og_risks,
+                        "approved": False,
+                        "rejected": False,
+                        "rejection_reason": None,
+                    })
+
+                def _save_cands(s):
+                    job = s["jobs"].get(job_id, {})
+                    scenes_dict = job.get("scenes", {})
+                    if sid in scenes_dict:
+                        scenes_dict[sid]["image_candidates"] = (
+                            scenes_dict[sid].get("image_candidates", []) + candidates
+                        )
+                update_state(_save_cands)
+                logger.info(f"[PhaseA] {sid}: {len(candidates)} candidate(s) saved")
+
+            scene_tasks = [_gen_scene(ss) for ss in scene_states]
+            await asyncio.gather(*scene_tasks)
+
+            # ---- Pause here — await human visual approval ----
+            def _mark_awaiting(s):
+                job = s["jobs"].get(job_id, {})
+                job["visual_approval_required"] = True
+                job["visual_approved_at"] = None
+                _append_event(job, "awaiting_visual_approval",
+                              "Imágenes generadas — esperando aprobación visual")
+            update_state(_mark_awaiting)
+            set_job_status(job_id, "awaiting_visual_approval",
+                           "Imágenes listas para revisión — aprueba cada escena para generar el video")
+            logger.info(f"[PhaseA] Job {job_id} ready for visual approval")
+
+        except Exception as e:
+            logger.exception(f"[PhaseA] Job {job_id} failed")
+            set_job_status(job_id, "failed", str(e))
+            def _mark_fail_a(s):
+                s["jobs"][job_id]["error"] = str(e)
+            update_state(_mark_fail_a)
+
+
+async def run_pipeline_phase_b(job_id: str) -> None:
+    """Phase B: Seedance + TTS + Compose.
+
+    Reads the selected ImageCandidate per scene and passes the local image_path
+    to Seedance as input (no ephemeral CDN URLs). Runs exactly the same
+    compose + QA + publish flow as run_video_pipeline.
+    """
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        logger.error(f"[PhaseB] Job {job_id} not found")
+        return
+
+    opts = (job.get("options") or job.get("_options") or {})
+    try:
+        cfg = validate_and_fix(VideoConfig.from_options_dict(opts))
+    except ValidationError as ve:
+        set_job_status(job_id, "failed", str(ve))
+        return
+
+    style_name = cfg.style if cfg.style in STYLE_VARIANTS else _env_default_style()
+    if style_name not in STYLE_VARIANTS:
+        style_name = "caricature"
+
+    # Reconstruct anchor + item from job state
+    anchor_id = job.get("anchor_id", "")
+    from brand_style import ANCHORS as _ANCHORS
+    anchor = next((a for a in _ANCHORS if a.id == anchor_id), _ANCHORS[0])
+
+    news_title = job.get("title", "")
+    news_source = job.get("source", "")
+    news_url = job.get("news_url", "")
+
+    artifacts_dir = ROOT / "video_output" / "artifacts" / job_id
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+    async with GEN_LOCK:
+        try:
+            # Build prompts dict with local image paths from selected candidates
+            scenes_raw = job.get("scenes", {})
+            prompts: Dict[str, Any] = {}
+
+            for scene_id, scene_data in scenes_raw.items():
+                if not isinstance(scene_data, dict):
+                    continue
+                selected_id = scene_data.get("selected_image_candidate_id")
+                candidates = scene_data.get("image_candidates", [])
+                selected_cand = next(
+                    (c for c in candidates if c.get("candidate_id") == selected_id),
+                    None,
+                )
+                image_path = (selected_cand or {}).get("image_path", "")
+
+                prompts[scene_id] = {
+                    "imagen_prompt": scene_data.get("visual_prompt", ""),
+                    "motion_prompt": scene_data.get("motion_prompt", ""),
+                    "audio_script": scene_data.get("voiceover_text", ""),
+                    "emotion": scene_data.get("emotion", "neutral"),
+                    # Phase B: pass local image path — orchestrator handles upload to Replicate
+                    "anchor_portrait_url" if (selected_cand or {}).get("source") == "anchor_portrait"
+                    else "_local_image_path": image_path,
+                }
+                # Inject local path in the standard key the orchestrator reads
+                if image_path:
+                    prompts[scene_id]["_local_image_path"] = image_path
+
+            # Voice params
+            voice_id = cfg.voice_id or pick_voice_id_for(anchor, dict(os.environ))
+            prompts["voice_params"] = {"voice_id": voice_id, "language_boost": "Spanish"}
+
+            # ---- Video + audio generation ----
+            if cfg.enable_video:
+                set_job_status(job_id, "video_generating", "Animando escenas con Seedance")
+            else:
+                set_job_status(job_id, "image_generating", "Preparando imágenes para composición")
+
+            from brand_style import STYLE_VARIANTS as _SV
+            style_obj = _SV.get(style_name)
+            brand_style_obj = (
+                __import__("brand_style").BrandStyle.vertical()
+                if cfg.vertical else __import__("brand_style").BrandStyle()
+            )
+
+            # Build the image_urls dict from local paths so orchestrate_parallel
+            # can pass them into Seedance. Local paths are accepted since we patched
+            # _animate_single to wrap them in Path() → Replicate SDK auto-uploads.
+            scene_entries = sorted(
+                [(k, v) for k, v in prompts.items() if k.startswith("escena_")]
+            )
+            image_prompts = [v.get("imagen_prompt", "") for _, v in scene_entries]
+            motion_prompts = [v.get("motion_prompt", "") for _, v in scene_entries]
+            audio_scripts = [v.get("audio_script", "") for _, v in scene_entries]
+            emotions = [v.get("emotion", "auto") for _, v in scene_entries]
+            local_image_paths = [v.get("_local_image_path", "") for _, v in scene_entries]
+
+            orch = ReplicateOrchestrator(ReplicateConfig(
+                api_token=os.environ["REPLICATE_API_TOKEN"],
+                enable_video=cfg.enable_video,
+                enable_lip_sync=cfg.enable_lip_sync,
+                video_model=cfg.video_model,
+                video_aspect_ratio=cfg.video_aspect_ratio,
+                video_duration=cfg.scene_duration_secs,
+                narrative_mode=cfg.narrative_mode,
+                voice_model=cfg.voice_model,
+                xtts_language=cfg.xtts_language,
+                xtts_cleanup_voice=cfg.xtts_cleanup_voice,
+            ))
+
+            cover_params = None
+            if cfg.generate_cover and style_obj:
+                cover_params = {
+                    "news_title": news_title,
+                    "anchor": anchor,
+                    "style": style_obj,
+                    "narrative_mode": cfg.narrative_mode,
+                    "brand_style": brand_style_obj,
+                    "cover_text": news_title[:60],
+                    "filename": f"cover_{job_id}.jpg",
+                    "ffmpeg_bin": __import__("video_compositor").FFMPEG_BIN,
+                }
+
+            # Pass local image paths as pre-generated image URLs so Seedance gets them
+            # (orchestrate_parallel accepts pre-supplied image URLs via anchor_portrait_urls
+            #  or reference_image_urls; here we re-use anchor_portrait_urls as a carrier
+            #  since Phase A already downloaded the selected images to disk)
+            prompts_for_orch = dict(prompts)
+            for i, (scene_id, _) in enumerate(scene_entries):
+                local_path = local_image_paths[i]
+                if local_path and os.path.isfile(local_path):
+                    prompts_for_orch[scene_id]["anchor_portrait_url"] = local_path
+
+            elementos = await orch.orchestrate_parallel(prompts_for_orch, cover_params=cover_params)
+            if not await orch.validate_outputs(elementos):
+                raise RuntimeError("validate_outputs failed")
+
+            # ---- Compose ----
+            set_job_status(job_id, "composing", "Componiendo video con FFmpeg")
+            compositor = VideoCompositor(
+                BrandingConfig(
+                    colors={"primary": "#235B4E", "accent": "#9F2241", "bg": "#000000"},
+                    vertical=cfg.vertical,
+                ),
+                news_title=news_title,
+                news_source=news_source,
+                anchor=anchor,
+            )
+            composed = await asyncio.to_thread(compositor.compose_with_audio, elementos)
+            result = await asyncio.to_thread(compositor.export_mp4, composed)
+
+            run_log = RunLogger()
+            run_log.fetched([NewsItem(
+                title=news_title, url=news_url, source=news_source,
+                published_at="", snippet="", body="", region_hits=[],
+            )])
+            archived = run_log.video(1, news_title, result, Path(result["video_path"]))
+
+            # ---- Quality gate ----
+            set_job_status(job_id, "final_qa", "Verificando calidad del video")
+            quality_report = score_video(
+                str(archived),
+                job_id=job_id,
+                expected_aspect=cfg.video_aspect_ratio,
+                min_duration_secs=float(cfg.scene_count * cfg.scene_duration_secs) * 0.7,
+            )
+            quality_report_path = save_quality_report(quality_report, artifacts_dir)
+
+            # ---- Overlays ----
+            overlays_video_path: Optional[str] = None
+            job_overlays_dicts: List[Dict[str, Any]] = []
+            if cfg.render_overlays:
+                try:
+                    set_job_status(job_id, "rendering_overlays", "Generando subtítulos y overlays")
+                    _scenes_dict = (load_state()["jobs"].get(job_id) or {}).get("scenes", {})
+                    from subtitle_generator import generate_overlays_for_job as _gen_ov
+                    job_overlays = _gen_ov(
+                        _scenes_dict,
+                        cta_text=cfg.cta_text,
+                        show_source_label=cfg.show_source_label,
+                        source_label_text=cfg.source_label_text,
+                        subtitle_style=cfg.subtitle_style,
+                        generate_subtitles_flag=cfg.generate_subtitles,
+                    )
+                    job_overlays_dicts = overlays_to_dicts(job_overlays)
+                    if job_overlays:
+                        ov_out = str(archived).replace(".mp4", "_overlays.mp4")
+                        ov_width = 1080 if cfg.vertical else 1920
+                        ov_height = 1920 if cfg.vertical else 1080
+                        overlays_video_path = await asyncio.to_thread(
+                            render_overlays,
+                            str(archived), job_overlays, ov_out,
+                            ov_width, ov_height, cfg.platform, cfg.video_aspect_ratio,
+                        )
+                        if overlays_video_path == str(archived):
+                            overlays_video_path = None
+                except Exception as ov_exc:
+                    logger.warning(f"[PhaseB] {job_id}: overlay render failed: {ov_exc}")
+
+            # ---- Music ----
+            music_mix_report: Optional[AudioMixReport] = None
+            music_video_path: Optional[str] = None
+            if cfg.background_music_enabled:
+                try:
+                    set_job_status(job_id, "mixing_music", "Mezclando música de fondo")
+                    mix_input = overlays_video_path or str(archived)
+                    mix_output = mix_input.replace(".mp4", "_music.mp4")
+                    music_mix_report = await asyncio.to_thread(
+                        apply_music_to_job,
+                        mix_input, mix_output,
+                        music_style=cfg.music_style,
+                        music_volume_db=cfg.music_volume_db,
+                        ducking_enabled=cfg.ducking_enabled,
+                        ducking_reduction_db=cfg.ducking_reduction_db,
+                        target_loudness_lufs=cfg.target_loudness_lufs,
+                        true_peak_db=cfg.true_peak_db,
+                    )
+                    if music_mix_report.music_applied:
+                        music_video_path = mix_output
+                except Exception as music_exc:
+                    logger.warning(f"[PhaseB] {job_id}: music mix failed: {music_exc}")
+
+            cover_path = elementos.get("cover")
+
+            def mark_done_b(s):
+                job_entry = s["jobs"][job_id]
+                job_entry["video_path"] = str(archived)
+                job_entry["finished"] = datetime.now().isoformat()
+                job_entry["visual_approved_at"] = datetime.now().isoformat()
+                job_entry["quality"] = {
+                    "overall_score": quality_report.overall_score,
+                    "approved": quality_report.approved_for_export,
+                    "blocking_issues": quality_report.blocking_issues,
+                    "warnings": quality_report.warnings,
+                    "aspect_ratio": quality_report.aspect_ratio,
+                    "duration_secs": quality_report.duration_secs,
+                    "has_audio": quality_report.has_audio,
+                    "audio_codec": quality_report.audio_codec,
+                    "audio": quality_report.audio,
+                }
+                if cover_path:
+                    job_entry["cover_path"] = cover_path
+                if job_overlays_dicts:
+                    job_entry["overlays"] = job_overlays_dicts
+                if overlays_video_path:
+                    job_entry["overlays_video_path"] = overlays_video_path
+                if music_mix_report:
+                    job_entry["audio_mix_report"] = music_mix_report.to_dict()
+                if music_video_path:
+                    job_entry["music_video_path"] = music_video_path
+
+                checklist = build_publication_checklist(job_entry)
+                job_entry["publication_checklist"] = checklist.to_dict()
+
+                uses_test_asset = bool(music_mix_report and music_mix_report.is_test_asset)
+                if cfg.require_manual_approval and uses_test_asset:
+                    job_entry["status"] = "needs_review"
+                    job_entry["needs_review_reason"] = (
+                        "Este video usa música de prueba. Reemplazar antes de publicar."
+                    )
+                    _append_event(job_entry, "needs_review",
+                                  "Requiere revisión: música de prueba activa")
+                else:
+                    job_entry["status"] = "done"
+                    _append_event(job_entry, "done", "Video generado exitosamente")
+
+                arts = job_entry.get("run_artifacts", {})
+                arts["final_video_path"] = str(archived)
+                arts["quality_report_json"] = str(quality_report_path)
+                if cover_path:
+                    arts["cover_path"] = cover_path
+                if overlays_video_path:
+                    arts["overlays_video_path"] = overlays_video_path
+                if music_video_path:
+                    arts["music_video_path"] = music_video_path
+                if music_mix_report:
+                    arts["audio_mix_report"] = music_mix_report.to_dict()
+                job_entry["run_artifacts"] = arts
+            update_state(mark_done_b)
+
+        except Exception as e:
+            logger.exception(f"[PhaseB] Job {job_id} failed")
+            set_job_status(job_id, "failed", str(e))
+            def _mark_fail_b(s):
+                s["jobs"][job_id]["error"] = str(e)
+            update_state(_mark_fail_b)
+
+
 # ---------- Auth ----------
 #
 # Public hosting requires gating expensive endpoints — Replicate jobs cost
@@ -851,9 +1368,10 @@ async def decide(
             s["job_order"].insert(0, job_id)
         update_state(mut_with_job)
 
-        # Fire-and-forget background job. The asyncio lock inside ensures only
-        # one heavy job runs at a time.
-        background_tasks.add_task(run_video_pipeline, job_id, item_with_opts)
+        # Fire-and-forget background job. Phase A generates images and pauses
+        # at awaiting_visual_approval. Phase B is triggered manually via
+        # POST /api/job/{job_id}/video/generate after the operator approves images.
+        background_tasks.add_task(run_pipeline_phase_a, job_id, item_with_opts)
     else:
         update_state(mut)
 
@@ -1751,3 +2269,400 @@ Para precios reales en tu cuenta, revisa <a href="https://replicate.com/account/
 <p><a href="/">← Volver</a></p>
 </body></html>"""
     return HTMLResponse(html)
+
+
+# ============================================================
+# Visual Selection endpoints (Phase 5)
+# ============================================================
+
+@app.get("/job/{job_id}/visuals", response_class=HTMLResponse)
+async def visuals_page(job_id: str, request: Request, _: None = Depends(require_auth)):
+    """Visual Selection page — review/approve image candidates before spending on Seedance."""
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return templates.TemplateResponse("visual_selection.html", {
+        "request": request,
+        "job_id": job_id,
+        "job": job,
+        "scenes": job.get("scenes", {}),
+    })
+
+
+@app.get("/api/job/{job_id}/visuals")
+async def api_visuals(job_id: str, _: None = Depends(require_auth)):
+    """JSON: job status + scenes with all candidates and approval state."""
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    scenes = job.get("scenes", {})
+    pending_count = sum(
+        1 for s in scenes.values()
+        if isinstance(s, dict) and s.get("visual_approval_status", "pending") != "approved"
+        and s.get("status", "") not in ("skipped", "locked")
+    )
+    return JSONResponse({
+        "job_id": job_id,
+        "job_status": job.get("status"),
+        "visual_approval_required": job.get("visual_approval_required", False),
+        "scenes_pending_approval": pending_count,
+        "all_approved": pending_count == 0,
+        "scenes": scenes,
+    })
+
+
+@app.get("/job/{job_id}/image/{filename}")
+async def serve_job_image(
+    job_id: str, filename: str, _: None = Depends(require_auth)
+):
+    """Serve a job-scoped image file. Prevents arbitrary filesystem access."""
+    # Sanitize: only allow simple filenames (no path traversal)
+    if "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(400, "Invalid filename")
+    path = ROOT / "replicate_outputs" / job_id / filename
+    if not path.exists() or not path.is_file():
+        raise HTTPException(404, "Image not found")
+    media_type = "image/png" if filename.endswith(".png") else "image/jpeg"
+    return FileResponse(str(path), media_type=media_type)
+
+
+@app.post("/api/job/{job_id}/scene/{scene_id}/image/generate")
+async def generate_image_for_scene(
+    job_id: str,
+    scene_id: str,
+    body: GenerateImageRequest,
+    background_tasks: BackgroundTasks,
+    _: None = Depends(require_auth),
+):
+    """Generate 1–4 FLUX candidates for a single scene and append to image_candidates."""
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    scenes = job.get("scenes", {})
+    if scene_id not in scenes:
+        raise HTTPException(404, f"Scene {scene_id!r} not found")
+
+    scene_data = scenes[scene_id]
+    prompt = body.override_prompt or scene_data.get("visual_prompt", "")
+    negative = body.override_negative or scene_data.get("negative_prompt", "")
+
+    opts = job.get("options") or {}
+    try:
+        cfg = validate_and_fix(VideoConfig.from_options_dict(opts))
+    except ValidationError:
+        cfg = VideoConfig()
+
+    async def _do_generate():
+        orch = ReplicateOrchestrator(ReplicateConfig(
+            api_token=os.environ["REPLICATE_API_TOKEN"],
+            enable_video=False,
+            narrative_mode=cfg.narrative_mode,
+        ))
+        new_candidates = await orch.generate_scene_candidates(
+            job_id=job_id,
+            scene_id=scene_id,
+            prompt=prompt,
+            negative_prompt=negative,
+            n_variants=body.variants,
+            override_prompt=body.override_prompt,
+            override_negative=body.override_negative,
+        )
+        def _save(s):
+            sc = s["jobs"].get(job_id, {}).get("scenes", {}).get(scene_id, {})
+            existing = sc.get("image_candidates", [])
+            sc["image_candidates"] = existing + new_candidates
+            # If prompt was overridden, mark as needs_regen (previous approval stale)
+            if body.override_prompt and sc.get("visual_approval_status") == "approved":
+                sc["visual_approval_status"] = "needs_regen"
+                sc["selected_image_candidate_id"] = None
+        update_state(_save)
+        logger.info(f"[gen-image] {job_id}/{scene_id}: +{len(new_candidates)} candidates")
+
+    background_tasks.add_task(_do_generate)
+
+    # Return the candidate IDs we're about to create (optimistic, actual saved async)
+    return JSONResponse({
+        "job_id": job_id,
+        "scene_id": scene_id,
+        "generating_variants": body.variants,
+        "status": "generating",
+    }, status_code=202)
+
+
+@app.post("/api/job/{job_id}/scene/{scene_id}/image/upload")
+async def upload_image_for_scene(
+    job_id: str,
+    scene_id: str,
+    file: UploadFile = File(...),
+    _: None = Depends(require_auth),
+):
+    """Upload a user-supplied image as a candidate. Validates format and quality."""
+    from webapp.validators.image_quality import validate_upload, IMAGE_MAX_UPLOAD_MB
+
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if scene_id not in (job.get("scenes") or {}):
+        raise HTTPException(404, f"Scene {scene_id!r} not found")
+
+    # Check content type
+    allowed_types = {"image/jpeg", "image/png", "image/webp"}
+    if file.content_type not in allowed_types:
+        raise HTTPException(415, f"Unsupported media type. Allowed: {allowed_types}")
+
+    # Save to job-scoped directory
+    import time as _t
+    ts = int(_t.time() * 1000)
+    candidate_id = f"{scene_id}_uploaded_{ts}"
+    suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(
+        file.content_type, ".jpg"
+    )
+    job_dir = ROOT / "replicate_outputs" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    dest = job_dir / f"{candidate_id}{suffix}"
+
+    data = await file.read()
+    # Size check
+    max_bytes = IMAGE_MAX_UPLOAD_MB * 1024 * 1024
+    if len(data) > max_bytes:
+        raise HTTPException(413, f"File too large (max {IMAGE_MAX_UPLOAD_MB} MB)")
+
+    dest.write_bytes(data)
+
+    # Quality validation
+    quality = validate_upload(str(dest))
+
+    risks = list(quality.blockers) + list(quality.warnings)
+    candidate = {
+        "candidate_id": candidate_id,
+        "scene_id": scene_id,
+        "image_path": str(dest),
+        "image_url": "",
+        "source": "uploaded",
+        "why_suggested": f"Imagen subida por el operador ({file.filename})",
+        "rights_warning": "Imagen subida manualmente — verifica que tengas los derechos para publicar.",
+        "prompt": "",
+        "negative_prompt": "",
+        "model_used": "uploaded",
+        "model_params": {"original_filename": file.filename or ""},
+        "quality_score": quality.quality_score,
+        "quality_checks": quality.to_dict(),
+        "visual_risks": risks,
+        "approved": False,
+        "rejected": False,
+        "rejection_reason": None,
+    }
+
+    def _save_upload(s):
+        sc = s["jobs"].get(job_id, {}).get("scenes", {}).get(scene_id, {})
+        sc["image_candidates"] = sc.get("image_candidates", []) + [candidate]
+        sc["visual_approval_status"] = "needs_upload"  # prompt operator to approve
+    update_state(_save_upload)
+
+    return JSONResponse({
+        "candidate_id": candidate_id,
+        "quality_score": quality.quality_score,
+        "quality_checks": quality.to_dict(),
+        "visual_risks": risks,
+        "blocked": not quality.approved_for_video,
+        "block_reasons": quality.blockers,
+    })
+
+
+@app.post("/api/job/{job_id}/scene/{scene_id}/image/approve")
+async def approve_image(
+    job_id: str,
+    scene_id: str,
+    body: ApproveImageRequest,
+    _: None = Depends(require_auth),
+):
+    """Mark a candidate as the approved image for a scene. Runs quality gate first."""
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    scenes = job.get("scenes") or {}
+    if scene_id not in scenes:
+        raise HTTPException(404, f"Scene {scene_id!r} not found")
+
+    scene_data = scenes[scene_id]
+    candidates = scene_data.get("image_candidates", [])
+    target = next((c for c in candidates if c.get("candidate_id") == body.candidate_id), None)
+    if not target:
+        raise HTTPException(404, f"Candidate {body.candidate_id!r} not found in {scene_id}")
+    if target.get("rejected"):
+        raise HTTPException(422, "Cannot approve a rejected candidate. Use a different candidate.")
+    if target.get("source") == "failed":
+        raise HTTPException(422, "Cannot approve a failed candidate.")
+
+    # Quality gate for this candidate (verify image is still on disk + passes checks)
+    image_path = target.get("image_path", "")
+    if image_path and not os.path.isfile(image_path):
+        raise HTTPException(422, f"Image file missing from disk: {image_path!r}")
+
+    checks = target.get("quality_checks") or {}
+    if checks and not checks.get("approved_for_video", True):
+        blockers_list = checks.get("blockers", [])
+        raise HTTPException(422, {
+            "error": "Image does not pass quality gate",
+            "blockers": blockers_list,
+        })
+
+    def _do_approve(s):
+        sc = s["jobs"].get(job_id, {}).get("scenes", {}).get(scene_id, {})
+        # Deselect any previously approved candidate
+        for c in sc.get("image_candidates", []):
+            if c.get("candidate_id") != body.candidate_id:
+                c["approved"] = False
+        # Approve the selected one
+        for c in sc.get("image_candidates", []):
+            if c.get("candidate_id") == body.candidate_id:
+                c["approved"] = True
+        sc["selected_image_candidate_id"] = body.candidate_id
+        sc["visual_approval_status"] = "approved"
+    update_state(_do_approve)
+
+    # Recompute how many scenes still need approval
+    state = load_state()
+    updated_scenes = (state.get("jobs", {}).get(job_id) or {}).get("scenes", {})
+    pending = sum(
+        1 for s in updated_scenes.values()
+        if isinstance(s, dict)
+        and s.get("visual_approval_status", "pending") != "approved"
+        and s.get("status", "") not in ("skipped", "locked")
+    )
+
+    return JSONResponse({
+        "scene_id": scene_id,
+        "candidate_id": body.candidate_id,
+        "visual_approval_status": "approved",
+        "scenes_pending_approval": pending,
+        "all_approved": pending == 0,
+    })
+
+
+@app.post("/api/job/{job_id}/scene/{scene_id}/image/reject")
+async def reject_image(
+    job_id: str,
+    scene_id: str,
+    body: RejectImageRequest,
+    _: None = Depends(require_auth),
+):
+    """Reject a candidate. Accumulated — the candidate stays in the list."""
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    scenes = job.get("scenes") or {}
+    if scene_id not in scenes:
+        raise HTTPException(404, f"Scene {scene_id!r} not found")
+
+    def _do_reject(s):
+        sc = s["jobs"].get(job_id, {}).get("scenes", {}).get(scene_id, {})
+        was_selected = sc.get("selected_image_candidate_id") == body.candidate_id
+        for c in sc.get("image_candidates", []):
+            if c.get("candidate_id") == body.candidate_id:
+                c["rejected"] = True
+                c["approved"] = False
+                c["rejection_reason"] = body.reason or "rejected by operator"
+        if was_selected:
+            sc["selected_image_candidate_id"] = None
+            sc["visual_approval_status"] = "rejected"
+    update_state(_do_reject)
+
+    state = load_state()
+    sc = (state.get("jobs", {}).get(job_id) or {}).get("scenes", {}).get(scene_id, {})
+    return JSONResponse({
+        "scene_id": scene_id,
+        "candidate_id": body.candidate_id,
+        "visual_approval_status": sc.get("visual_approval_status", "rejected"),
+    })
+
+
+@app.patch("/api/job/{job_id}/scene/{scene_id}/prompt")
+async def update_scene_prompt(
+    job_id: str,
+    scene_id: str,
+    body: UpdatePromptRequest,
+    _: None = Depends(require_auth),
+):
+    """Edit the visual prompt for a scene. Marks status=needs_regen (approval stale)."""
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if scene_id not in (job.get("scenes") or {}):
+        raise HTTPException(404, f"Scene {scene_id!r} not found")
+
+    def _do_patch(s):
+        sc = s["jobs"].get(job_id, {}).get("scenes", {}).get(scene_id, {})
+        sc["visual_prompt"] = body.visual_prompt
+        if body.negative_prompt is not None:
+            sc["negative_prompt"] = body.negative_prompt
+        # Invalidate previous approval — user must regen or re-approve
+        if sc.get("visual_approval_status") == "approved":
+            sc["visual_approval_status"] = "needs_regen"
+            sc["selected_image_candidate_id"] = None
+    update_state(_do_patch)
+
+    state = load_state()
+    sc = (state.get("jobs", {}).get(job_id) or {}).get("scenes", {}).get(scene_id, {})
+    return JSONResponse({
+        "scene_id": scene_id,
+        "visual_prompt": sc.get("visual_prompt"),
+        "visual_approval_status": sc.get("visual_approval_status"),
+    })
+
+
+@app.post("/api/job/{job_id}/video/generate")
+async def trigger_video_generation(
+    job_id: str,
+    body: VideoGenerateRequest,
+    background_tasks: BackgroundTasks,
+    _: None = Depends(require_auth),
+):
+    """Trigger Phase B (Seedance + TTS + compose) after visual approval.
+
+    Returns 422 if the video gate blocks (with full blocker list).
+    Returns 202 with {started: true} if the pipeline was launched.
+    """
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+
+    # Run the video gate
+    ok, blockers = can_generate_video(job, budget_override=body.budget_override)
+    if not ok:
+        error_blockers = [b for b in blockers if b.severity == "error"]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "started": False,
+                "blockers": [b.to_dict() for b in blockers],
+                "error_count": len(error_blockers),
+                "message": (
+                    f"{len(error_blockers)} error(s) bloquean la generación de video. "
+                    "Aprueba todas las escenas y verifica la calidad de las imágenes."
+                ),
+            },
+        )
+
+    # Gate passed — launch Phase B
+    set_job_status(job_id, "video_generating", "Lanzando generación de video (Fase B)")
+    background_tasks.add_task(run_pipeline_phase_b, job_id)
+
+    warnings = [b.to_dict() for b in blockers if b.severity == "warning"]
+    return JSONResponse(
+        status_code=202,
+        content={
+            "started": True,
+            "job_id": job_id,
+            "warnings": warnings,
+            "message": "Video generation started. Monitor /queue for progress.",
+        },
+    )
