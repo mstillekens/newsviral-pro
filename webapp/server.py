@@ -227,9 +227,24 @@ def _env_default_style() -> str:
     return os.environ.get("WEBAPP_STYLE", "caricature")
 
 
+def _is_url_accessible(url: str, timeout: float = 5.0) -> bool:
+    """Return True if the URL responds with 2xx/3xx (not expired/404)."""
+    try:
+        import httpx
+        with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+            r = client.head(url)
+            return r.status_code < 400
+    except Exception:
+        return False
+
+
 def _inject_anchor_portrait_for(prompts: Dict[str, Any], anchor_id: str) -> None:
     """Attach the cached portrait URL to scenes 1 and 3 so FLUX gets skipped
-    for the anchor scenes and the character stays visually consistent."""
+    for the anchor scenes and the character stays visually consistent.
+
+    Validates that the stored URL is still accessible (Replicate CDN URLs expire).
+    If the URL is stale, injection is skipped so FLUX regenerates a fresh portrait.
+    """
     path = ROOT / "anchor_portraits" / "manifest.json"
     if not path.exists():
         return
@@ -240,6 +255,12 @@ def _inject_anchor_portrait_for(prompts: Dict[str, Any], anchor_id: str) -> None
     entry = manifest.get(anchor_id)
     url = (entry or {}).get("url")
     if not url:
+        return
+    if not _is_url_accessible(url):
+        logger.warning(
+            f"[anchor_portrait] URL for {anchor_id!r} is no longer accessible "
+            f"(Replicate CDN expiry). FLUX will regenerate the portrait."
+        )
         return
     for key in ("escena_1", "escena_3"):
         if key in prompts and isinstance(prompts[key], dict):

@@ -342,7 +342,7 @@ graph LR
     {% else %}<span class="cl-overall skip">Pendiente</span>{% endif %}
   </h2>
   <div class="checklist-grid">
-    {% for item in checklist.items %}
+    {% for item in checklist['items'] %}
     <div class="cl-item cl-{{ item.status }}">
       <span class="cl-icon">
         {% if item.status == "ok" %}✓
