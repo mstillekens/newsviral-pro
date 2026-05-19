@@ -2282,6 +2282,9 @@ async def visuals_page(job_id: str, request: Request, _: None = Depends(require_
     job = state.get("jobs", {}).get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    # Normalise title: state stores it as news_title; template uses job.title
+    if "title" not in job and "news_title" in job:
+        job = dict(job, title=job["news_title"])
     return templates.TemplateResponse("visual_selection.html", {
         "request": request,
         "job_id": job_id,

@@ -76,7 +76,7 @@
       <summary class="vs-prompt-summary">
         <span class="vs-prompt-label">Prompt visual</span>
         <span class="vs-prompt-preview" id="prompt-preview-{{ scene_id }}">
-          {{ scene.visual_prompt[:100] }}{% if scene.visual_prompt | length > 100 %}…{% endif %}
+          {% set vp = scene.visual_prompt or "" %}{{ vp[:100] }}{% if vp | length > 100 %}…{% endif %}
         </span>
       </summary>
       <div class="vs-prompt-editor">
