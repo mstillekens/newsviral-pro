@@ -85,11 +85,12 @@ ESTRUCTURA ({scene_count} escenas de B-roll):
 - Escena {scene_count}: cierre narrativo con la frase signature. Imagen de conclusión o reflexión.
 
 REGLAS:
-1. NINGUNA escena muestra un presentador o ancla hablando a cámara.
+1. NINGUNA escena muestra un presentador o ancla hablando a cámara. NO hay ancla en pantalla en ningún momento.
 2. audio_script: narración en off, impersonal o primera persona plural, NO primera persona singular.
 3. PROHIBIDO lip-sync (no hay rostro en escena).
 4. Tiempo presente. Tono periodístico documental.
 5. PROHIBIDO inventar hechos.
+6. Formato vertical 9:16 — todas las imágenes en portrait.
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
@@ -112,7 +113,7 @@ ANCLA:
 - Frase signature: "{anchor_closing}"
 
 ESTRUCTURA ({scene_count} escenas):
-- Escena 1: ANCLA en cámara presentando el tema con gancho e intriga.
+- Escena 1: ANCLA en cámara presentando el tema con gancho e intriga. El ancla aparece SÓLO en la primera escena y en el cierre.
 - Escenas 2 a {middle_last}: B-ROLL documental del evento. Sin ancla visible. Narración del ancla en off.
 - Escena {scene_count}: ANCLA regresa para cerrar con reflexión + frase signature.
 
@@ -142,7 +143,13 @@ _SYSTEM_TEMPLATES = {
     "anchor_camera": _ANCHOR_CAMERA_SYSTEM,
     "voiceover_only": _VOICEOVER_ONLY_SYSTEM,
     "hybrid_reportage": _HYBRID_REPORTAGE_SYSTEM,
+    # Back-compat alias (voiceover-storytelling branch used this name)
+    "hybrid_storytelling": _HYBRID_REPORTAGE_SYSTEM,
 }
+
+# Public aliases used by news_viral_pro.py CLI and other modules
+NARRATIVE_MODES = _SYSTEM_TEMPLATES
+DEFAULT_MODE = "anchor_camera"
 
 
 USER_PROMPT_TEMPLATE = """NOTICIA FUENTE:
@@ -207,6 +214,66 @@ def _build_scene_template(scene_count: int, mode: str) -> str:
     return ",\n".join(scenes)
 
 
+def _build_scene_skeleton(num_scenes: int) -> str:
+    """Build a mode-agnostic JSON skeleton for ``num_scenes`` scenes.
+
+    Used by tests and by USER_PROMPT_TEMPLATE when mode-specific hints aren't
+    needed. For the full mode-aware version see ``_build_scene_template``.
+    """
+    parts: List[str] = []
+    for i in range(1, num_scenes + 1):
+        parts.append(
+            f'  "escena_{i}": {{\n'
+            f'    "imagen_prompt": "<English; ends with style suffix>",\n'
+            f'    "motion_prompt": "<English; ends with style suffix>",\n'
+            f'    "audio_script": "<Spanish narration line>",\n'
+            f'    "narration": "<same as audio_script>",\n'
+            f'    "on_screen_text": "<Spanish UPPERCASE 1-5 words or empty>",\n'
+            f'    "duration_seconds": <int 4-8>,\n'
+            f'    "camera_style": "<e.g. drone push-in, lockdown>",\n'
+            f'    "mood": "<e.g. anticipation>",\n'
+            f'    "transition": "<e.g. hard cut, match cut, fade>",\n'
+            f'    "emotion": "<auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent>"\n'
+            f'  }}'
+        )
+    return ",\n".join(parts)
+
+
+def _normalize_scenes(scenes: Dict[str, Dict[str, str]]) -> None:
+    """Ensure every scene dict has all expected fields; cross-fill aliases.
+
+    Mutates in-place. Consumers that look up ``scene["motion_prompt"]`` etc.
+    won't KeyError even if Claude skipped a field.
+    """
+    defaults = {
+        "imagen_prompt": "",
+        "motion_prompt": "",
+        "audio_script": "",
+        "narration": "",
+        "on_screen_text": "",
+        "duration_seconds": 6,
+        "camera_style": "lockdown",
+        "mood": "neutral",
+        "transition": "hard cut",
+        "emotion": "neutral",
+    }
+    for scene in scenes.values():
+        if not isinstance(scene, dict):
+            continue
+        for k, v in defaults.items():
+            scene.setdefault(k, v)
+        # narration ↔ audio_script alias mirroring
+        if not scene.get("audio_script") and scene.get("narration"):
+            scene["audio_script"] = scene["narration"]
+        if not scene.get("narration") and scene.get("audio_script"):
+            scene["narration"] = scene["audio_script"]
+        # duration_seconds must be int
+        try:
+            scene["duration_seconds"] = int(scene.get("duration_seconds") or 6)
+        except (TypeError, ValueError):
+            scene["duration_seconds"] = 6
+
+
 def _max_tokens_for(scene_count: int) -> int:
     """Scale max_tokens with scene count: ~500 tokens per scene + 500 buffer."""
     return min(4096, 500 + scene_count * 500)
@@ -224,6 +291,17 @@ class Script:
     scenes: Dict[str, Dict[str, str]]
     model: str
     raw_response: str
+    # voiceover-storytelling compat aliases (optional fields with defaults)
+    target_duration_s: int = 0
+
+    # Properties for back-compat with voiceover-storytelling branch tests/code
+    @property
+    def mode(self) -> str:
+        return self.narrative_mode
+
+    @property
+    def num_scenes(self) -> int:
+        return self.scene_count
 
     def to_prompts_dict(self) -> Dict[str, Dict[str, str]]:
         return self.scenes
@@ -252,7 +330,38 @@ class ScriptWriter:
             raise ValueError(f"Unknown narrative_mode {narrative_mode!r}; valid: {list(_SYSTEM_TEMPLATES)}")
         self.narrative_mode = narrative_mode
 
-    def write(self, item: NewsItem, anchor: Optional[AnchorCharacter] = None) -> Script:
+    def write(
+        self,
+        item: NewsItem,
+        anchor: Optional[AnchorCharacter] = None,
+        *,
+        mode: Optional[str] = None,
+        num_scenes: Optional[int] = None,
+        target_duration_s: Optional[int] = None,
+    ) -> Script:
+        """Write a script.
+
+        ``mode``, ``num_scenes``, and ``target_duration_s`` override the
+        instance-level settings when provided. This matches the
+        voiceover-storytelling branch API and is useful for per-call overrides.
+        """
+        # Ensure instance attrs exist (tests may use __new__ to bypass __init__)
+        if not hasattr(self, "narrative_mode"):
+            self.narrative_mode = "anchor_camera"
+        if not hasattr(self, "scene_count"):
+            self.scene_count = 3
+
+        # Apply call-time overrides
+        if mode is not None:
+            if mode not in _SYSTEM_TEMPLATES:
+                raise ValueError(f"Unknown narrative mode: {mode!r}. Valid: {list(_SYSTEM_TEMPLATES)}")
+            self.narrative_mode = mode
+        if num_scenes is not None:
+            self.scene_count = max(3, min(8, int(num_scenes)))
+        if target_duration_s is not None:
+            _target_dur = max(10, min(90, int(target_duration_s)))
+        else:
+            _target_dur = 0
         anchor = anchor or anchor_for(f"{item.title}\n{item.snippet}\n{item.body}")
         body = item.body or item.snippet or "(sin cuerpo; usa el titular como única fuente)"
 
@@ -336,4 +445,43 @@ class ScriptWriter:
             scenes=scenes,
             model=self.model,
             raw_response=text,
+            target_duration_s=_target_dur,
         )
+
+
+# ---------- Scene key helpers (used by orchestrator and news_viral_pro CLI) ----------
+
+def scene_keys_in_order(scenes: Dict[str, Dict[str, str]]) -> List[str]:
+    """Return scene keys sorted by escena_<N> integer suffix."""
+    def _idx(k: str) -> int:
+        try:
+            return int(k.rsplit("_", 1)[-1])
+        except (ValueError, IndexError):
+            return 99
+    return sorted(scenes.keys(), key=_idx)
+
+
+def anchor_scene_keys(scenes: Dict[str, Dict[str, str]], mode: str) -> List[str]:
+    """Return the subset of scene keys that feature the anchor on camera.
+
+    - anchor_camera:                first and last scene
+    - hybrid_reportage/storytelling: first scene only
+    - voiceover_only:               none
+    """
+    if mode == "voiceover_only":
+        return []
+    ordered = scene_keys_in_order(scenes)
+    if not ordered:
+        return []
+    if mode in ("hybrid_reportage", "hybrid_storytelling"):
+        return [ordered[0]]
+    # anchor_camera: first + last
+    if len(ordered) == 1:
+        return ordered
+    return [ordered[0], ordered[-1]]
+
+
+def event_scene_keys(scenes: Dict[str, Dict[str, str]], mode: str) -> List[str]:
+    """Scene keys without the anchor — these benefit from a reference image."""
+    anchors = set(anchor_scene_keys(scenes, mode))
+    return [k for k in scene_keys_in_order(scenes) if k not in anchors]
