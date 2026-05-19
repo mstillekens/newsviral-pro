@@ -268,6 +268,33 @@ p { margin: 6px 0; }
 }
 .settings-form button:active { transform: scale(0.98); }
 
+/* Settings fieldset groups */
+.settings-group {
+  border: 1px solid var(--border);
+  border-radius: var(--r-inner);
+  padding: 14px 16px;
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+.settings-group legend {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  padding: 0 6px;
+}
+
+/* Range slider for scene count */
+.settings-form input[type="range"] {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
 /* ---------- News cards ---------- */
 
 .cards { display: grid; gap: 14px; }
@@ -577,6 +604,23 @@ p { margin: 6px 0; }
 }
 .job-anchor strong { color: var(--primary); }
 .job-error { color: var(--bad); }
+.job-meta { color: var(--ink-3); font-size: 12px; }
+
+.job-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.details-link {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+  margin-top: 10px;
+  display: inline-block;
+}
+.job-actions .details-link { margin-top: 0; }
 
 .watch {
   display: inline-flex;
@@ -610,6 +654,22 @@ p { margin: 6px 0; }
   margin-top: 10px;
   display: block;
 }
+/* TikTok cover thumbnail in video cards */
+.video-cover-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+.video-cover {
+  width: auto;
+  max-width: 140px;
+  height: 250px;
+  object-fit: cover;
+  border-radius: var(--r-inner);
+  box-shadow: var(--shadow);
+  border: 2px solid var(--border);
+}
+
 .meta {
   color: var(--ink-3);
   font-size: 13px;

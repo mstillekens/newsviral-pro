@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Assets · VOZ DEL PUEBLO{% endblock %}
+{% block content %}
+
+<section class="assets-header">
+  <h2>Assets de Música</h2>
+  <div class="assets-summary">
+    {% if has_real %}
+      <span class="badge ok">{{ total_real }} track{% if total_real != 1 %}s{% endif %} de producción</span>
+    {% else %}
+      <span class="badge warn">Sin tracks reales — solo assets de prueba</span>
+    {% endif %}
+    {% if total_test > 0 %}
+      <span class="badge test">{{ total_test }} test asset{% if total_test != 1 %}s{% endif %}</span>
+    {% endif %}
+  </div>
+  {% if not has_real %}
+  <div class="assets-notice warn">
+    <strong>Sin música de producción.</strong>
+    Agrega tracks licenciados en <code>assets/music/{estilo}/</code> antes de publicar.
+    Lee <code>assets/music/README.md</code> para instrucciones.
+  </div>
+  {% endif %}
+</section>
+
+{% for cat in categories %}
+<section class="assets-category">
+  <h3>{{ cat.style }}</h3>
+  {% if cat.tracks %}
+  <table class="assets-table">
+    <thead>
+      <tr>
+        <th>Archivo</th>
+        <th>Formato</th>
+        <th>Duración</th>
+        <th>Tamaño</th>
+        <th>Estado</th>
+        <th>Modificado</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for t in cat.tracks %}
+      <tr class="{% if t.is_test %}row-test{% else %}row-ok{% endif %}">
+        <td class="track-name">
+          {% if t.is_test %}<span class="badge test">TEST</span> {% endif %}
+          {{ t.name }}
+        </td>
+        <td>{{ t.format }}</td>
+        <td>{% if t.duration_secs %}{{ t.duration_secs }}s{% else %}<span class="dim">—</span>{% endif %}</td>
+        <td>{{ t.size_kb }} KB</td>
+        <td>
+          {% if not t.usable %}
+            <span class="badge fail">no encontrado</span>
+          {% elif t.is_test %}
+            <span class="badge warn">prueba</span>
+          {% else %}
+            <span class="badge ok">OK</span>
+          {% endif %}
+        </td>
+        <td class="dim">{{ t.modified }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty-cat">Sin tracks en esta categoría.
+    Agrega archivos en <code>assets/music/{{ cat.style }}/</code>.</p>
+  {% endif %}
+</section>
+{% endfor %}
+
+<section class="assets-footer">
+  <a href="/" class="btn-secondary">← Volver al dashboard</a>
+  <a href="/assets" class="btn-secondary">↻ Refrescar</a>
+</section>
+
+<style>
+.assets-header { margin-bottom: 24px; }
+.assets-header h2 { font-size: 22px; margin: 0 0 8px; }
+.assets-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.assets-notice { padding: 12px 16px; border-radius: 10px; font-size: 14px; margin-bottom: 16px; }
+.assets-notice.warn { background: rgba(220,150,0,0.10); border: 1px solid rgba(220,150,0,0.25); color: #7a5000; }
+.assets-category { margin-bottom: 28px; }
+.assets-category h3 { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: #666; margin-bottom: 8px; }
+.assets-table { width: 100%; border-collapse: collapse; background: white; border-radius: 12px; overflow: hidden; font-size: 13px; }
+.assets-table th { background: #2D5A4E; color: white; padding: 8px 12px; text-align: left; font-weight: 500; }
+.assets-table td { padding: 8px 12px; border-bottom: 1px solid rgba(0,0,0,0.06); }
+.assets-table .row-test td { background: rgba(220,150,0,0.04); }
+.track-name { font-family: monospace; font-size: 12px; }
+.dim { color: #999; }
+.empty-cat { color: #999; font-size: 13px; }
+.assets-footer { display: flex; gap: 12px; margin-top: 24px; }
+.btn-secondary { padding: 8px 16px; border-radius: 8px; background: rgba(0,0,0,0.06); color: #333; text-decoration: none; font-size: 13px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 20px; font-size: 11px; font-weight: 600; }
+.badge.ok { background: rgba(45,90,78,0.12); color: #1a4a3a; }
+.badge.warn { background: rgba(220,150,0,0.14); color: #7a5000; }
+.badge.test { background: rgba(180,90,0,0.12); color: #7a3000; }
+.badge.fail { background: rgba(183,71,47,0.12); color: #8b2c1a; }
+</style>
+
+{% endblock %}

@@ -1,44 +1,24 @@
 """Claude-powered script writer for the VOZ DEL PUEBLO newsroom.
 
-Three narrative modes (M6):
+Three things this module does differently from prior versions:
 
-1. **anchor_camera** (legacy default): recurring anchor character speaks to
-   camera. Scenes 1 and N feature the anchor (lip-sync compatible); scenes
-   between show the event without the anchor. Fixed 3-scene structure tuned
-   for short news bites with personality.
+1. ANCHOR-DRIVEN: every anchor_camera script features a recurring anchor
+   character chosen by news vertical. Scenes 1 and N are the anchor speaking
+   to camera; middle scenes are the news event itself.
 
-2. **voiceover_only** (NEW — TikTok/Reels storytelling): no anchor on camera.
-   Cinematic voice-over narration over documentary-style visual scenes.
-   Each scene is an independent shot. Configurable N (3-6+) and target
-   duration (15s/30s/45s/60s). Lip-sync auto-disabled by the caller.
+2. NARRATIVE MODES: supports anchor_camera (default), voiceover_only (no
+   anchor visible; all scenes are B-roll with narration), and hybrid_reportage
+   (anchor opens and closes; middle scenes are documentary B-roll).
 
-3. **hybrid_storytelling**: anchor appears in opening hook only; remaining
-   scenes are voice-over over documentary visuals. Best of both — branded
-   anchor recognition + flexible storytelling.
-
-All modes produce a `Script.scenes` dict keyed `escena_1..escena_N` so the
-rest of the pipeline (orchestrator, compositor) doesn't change.
-
-Each scene carries an expanded field set:
-  - imagen_prompt / visual_prompt   (English; FLUX/img-gen input)
-  - motion_prompt                   (English; Seedance video motion)
-  - audio_script / narration        (Spanish; voice line)
-  - on_screen_text                  (Spanish kinetic text overlay; optional)
-  - duration_seconds                (int 3-8)
-  - camera_style                    (e.g. "drone push-in", "lockdown")
-  - mood                            (e.g. "anticipation", "tension")
-  - transition                      (e.g. "match cut", "fade", "hard cut")
-  - emotion                         (TTS emotion tag)
-
-`audio_script` and `narration` are aliases — both populated for back-compat
-with the orchestrator that reads `audio_script`.
+3. N-SCENE SUPPORT: scene_count is configurable from 3 to 8. The prompt
+   templates scale max_tokens with scene_count so Claude never truncates.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict
 from typing import Dict, List, Optional
 
 from anthropic import Anthropic
@@ -49,147 +29,127 @@ from brand_style import AnchorCharacter, StyleVariant, STYLE_VARIANTS, anchor_fo
 logger = logging.getLogger(__name__)
 
 
-# Backwards-compat shim — older code imported PERSONAS from here.
-PERSONAS: list = []
-
-NARRATIVE_MODES = ("anchor_camera", "voiceover_only", "hybrid_storytelling")
-DEFAULT_MODE = "anchor_camera"
-
-# Default scene-field set every output gets populated. Kept here so tests
-# and consumers can detect a malformed scene by missing keys.
-SCENE_FIELDS = (
-    "imagen_prompt", "motion_prompt", "audio_script", "narration",
-    "on_screen_text", "duration_seconds", "camera_style", "mood",
-    "transition", "emotion",
-)
+PERSONAS = []  # deprecated; kept for import compat
 
 
-# ---------- Prompt templates ----------
+# ---------- Prompt templates by narrative mode ----------
 
-SYSTEM_PROMPT_ANCHOR_CAMERA = """Eres guionista jefe del noticiero "VOZ DEL PUEBLO". Cada video lo presenta un personaje ANCLA recurrente que tiene su propia voz, ropa de noticiero, y forma de hablar. La nota se la pasa por delante a él/ella, y narra la historia primero como gancho, después muestra el evento, después cierra con intriga.
+# anchor_camera: escena 1 = ancla hook, escenas medias = evento, escena N = ancla cierre
+_ANCHOR_CAMERA_SYSTEM = """Eres guionista jefe del noticiero "VOZ DEL PUEBLO". Cada video lo presenta un personaje ANCLA recurrente con su propia voz, ropa de noticiero y forma de hablar.
 
 ANCLA DE ESTA NOTA:
 - Nombre: {anchor_name}
 - Voz / tono: {anchor_voice}
-- Cierra siempre con su frase signature: "{anchor_closing}"
+- Frase signature de cierre: "{anchor_closing}"
 
-ESTRUCTURA OBLIGATORIA ({num_scenes} escenas, duración objetivo ~{target_duration_s}s):
-- Escena 1: APARECE EL ANCLA hablándole a cámara, planteando la nota como quien te jala a la conversación. Termina con un hook abierto, una pregunta que NO contestas todavía.
-- Escenas intermedias: SIN ANCLA. Imágenes del evento mismo (la noticia visualizada). El audio sigue narrando lo que estás viendo.
-- Última escena: VUELVE EL ANCLA, ahora reaccionando a lo que se acaba de mostrar. Cierra con su frase signature literal o casi literal, dejando aire para que la audiencia se quede pensando.
+ESTRUCTURA OBLIGATORIA ({scene_count} escenas):
+- Escena 1: APARECE EL ANCLA hablándole a cámara, planteando la nota como gancho. Termina con una pregunta abierta sin resolver.
+- Escenas 2 a {middle_last}: SIN ANCLA. Son imágenes del evento mismo. El audio narra lo que se ve.
+- Escena {scene_count}: VUELVE EL ANCLA, reaccionando a lo mostrado. Cierra con su frase signature (literal o casi).
 
 PSICOLOGÍA — INTRIGA, NO DRAMA:
 1. SIEMPRE primera persona del ancla ("yo", "veo", "te cuento").
 2. Tiempo presente / presente continuo.
-3. Tono CONVERSACIONAL, casi en voz baja, como chisme con un amigo. Drama controlado.
+3. Tono CONVERSACIONAL, casi en voz baja, como chisme con un amigo.
 4. PROHIBIDO: "última hora", "no vas a creer", "increíble", "alerta máxima", exclamaciones huecas.
 5. PROHIBIDO inventar hechos, quotes, montos, o atribuciones a personas reales.
 6. PLANTA preguntas abiertas. ESCONDE detalles deliberadamente.
-7. Slang chilango ñero permitido: "ojo", "fíjate", "mira nomás", "aquí entre nos", "ándale". Sin albur.
-8. CADA ESCENA con apertura sintáctica DISTINTA — no repitas estructura.
-
-ESTILO VISUAL DE TODA LA SALIDA ({style_name}):
-{style_desc}
-
-ESTRUCTURA POR ESCENA (campos exigidos):
-- imagen_prompt: English. SI es escena con ancla, incluye al ancla con su descripción visual completa de uniforme. SI es escena de evento, describe el evento sin el ancla. Termina SIEMPRE con: "{style_flux_suffix}".
-- motion_prompt: English. Para el ancla: "anchor talking to camera, subtle natural gestures, slight forward lean, eye contact". Para evento: descripción del movimiento. Termina con: "{style_seedance_suffix}".
-- audio_script: ESPAÑOL, 18–24 palabras (~6-8s hablados), primera persona del ancla. La ÚLTIMA escena debe TERMINAR con la frase signature del ancla.
-- narration: copia idéntica de audio_script (alias).
-- on_screen_text: ESPAÑOL, 1–5 palabras MAYÚSCULAS para overlay (o "" si no aplica).
-- duration_seconds: int 5–8.
-- camera_style: ej. "talking head close-up", "wide establishing", "drone push-in".
-- mood: ej. "anticipation", "curiosity", "calm".
-- transition: ej. "hard cut", "match cut", "fade".
-- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
-
-DESCRIPCIÓN VISUAL DEL ANCLA (para FLUX en escenas con ancla):
-"{anchor_visual}"
-
-SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
-
-
-SYSTEM_PROMPT_VOICEOVER = """Eres director creativo y guionista de "VOZ DEL PUEBLO" para TikTok/Reels/Shorts.
-
-MODO: VOICE-OVER STORYTELLING.
-- NO hay ancla en pantalla. NO hay rostros hablando a cámara.
-- La historia se cuenta con narración EN OFF sobre escenas visuales cinemáticas o documentales.
-- Cada escena es una toma visual INDEPENDIENTE — paisaje, dron, primer plano, time-lapse, detalle, etc.
-- Las imágenes deben sostener la atención del scroll: punto focal claro, profundidad, movimiento natural.
-
-ESTRUCTURA DE LA HISTORIA ({num_scenes} escenas, duración objetivo ~{target_duration_s}s):
-- Escena 1 (HOOK 1–3s): visual que detiene el scroll. Cifra, contraste, paisaje espectacular o pregunta visual.
-- Escenas intermedias: contexto, desarrollo, cifras dramáticas, momentos de tensión o cambio.
-- Última escena (CIERRE): pago emocional o aspiracional. Sin "alerta máxima", sin clickbait — termina con una idea memorable o tagline breve.
-
-NARRACIÓN:
-1. Tercera persona o impersonal — "te cuento", "mira", "esto pasa". NO primera persona como si fuera un personaje.
-2. Tono confidencial, claro, presente. Como un buen narrador de documental NatGeo en español neutro.
-3. Frases CORTAS. Cada escena = 1-2 ideas. Total narración ≈ {narration_words} palabras.
-4. PROHIBIDO: "última hora", "no vas a creer", "increíble", "alerta máxima", exclamaciones huecas.
-5. PROHIBIDO inventar hechos, quotes, montos, o atribuciones a personas reales.
-6. Slang chilango sutil OK: "fíjate", "ojo". Sin albur, sin grosería.
-
-ESTILO VISUAL DE TODA LA SALIDA ({style_name}):
-{style_desc}
-
-FORMATO: vertical 9:16 para celular. Composiciones VERTICALES — punto focal en tercio superior o central, espacio limpio para overlays de texto, profundidad de campo.
-
-ESTRUCTURA POR ESCENA (campos exigidos):
-- imagen_prompt: English. Describe la TOMA visual cinematográfica (paisaje, primer plano, dron, time-lapse, etc). NUNCA incluyas un "anchor" o "news presenter" o "person talking to camera". Termina con: "{style_flux_suffix}".
-- motion_prompt: English. Describe el movimiento real de la escena (drone push-in, time-lapse, lockdown with micro shake, etc). Termina con: "{style_seedance_suffix}".
-- audio_script: ESPAÑOL, narración en OFF, 14–22 palabras (~5-7s hablados). Tercera persona o impersonal.
-- narration: copia idéntica de audio_script (alias).
-- on_screen_text: ESPAÑOL, 1–5 palabras MAYÚSCULAS para overlay tipo kinetic ("CANCÚN HOY", "35°C", "EL VIERNES VUELVE"). Opcional pero recomendado para retención TikTok.
-- duration_seconds: int 4–7. La suma de todas las duraciones debe ≈ {target_duration_s}.
-- camera_style: ej. "aerial drone push-in", "macro lockdown", "vertical top-down".
-- mood: ej. "anticipation", "tension", "release", "wonder".
-- transition: ej. "match cut", "time-lapse blend", "hard cut".
-- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent. Cierre con "calm".
-
-SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
-
-
-SYSTEM_PROMPT_HYBRID = """Eres director creativo y guionista de "VOZ DEL PUEBLO".
-
-MODO: HÍBRIDO — el ancla aparece SÓLO en la primera escena para abrir con personalidad, después la historia continúa en voice-over sobre escenas visuales cinemáticas.
-
-ANCLA (sólo escena 1):
-- Nombre: {anchor_name}
-- Voz / tono: {anchor_voice}
-- Cierra el video (en voz en off, sin aparecer) con: "{anchor_closing}"
-
-ESTRUCTURA ({num_scenes} escenas, duración objetivo ~{target_duration_s}s):
-- Escena 1: APARECE EL ANCLA hablándole a cámara, planteando la nota como gancho. Termina con pregunta abierta.
-- Escenas 2 a N-1: SIN ANCLA. Voice-over en tercera persona o impersonal sobre escenas visuales documentales/cinemáticas (paisaje, primer plano, dron, time-lapse).
-- Escena N: SIN ANCLA. Toma visual de cierre + voice-over que TERMINA con la frase signature del ancla pronunciada en off (no requiere ancla en pantalla).
-
-NARRACIÓN:
-1. Escena 1 = primera persona del ancla.
-2. Escenas 2 a N-1 = tercera persona o impersonal ("te cuento", "mira", "esto pasa").
-3. Escena N = vuelve cualquier persona pero termina con la signature line.
-4. PROHIBIDO: "última hora", clickbait, exclamaciones huecas.
-5. PROHIBIDO inventar hechos.
-6. Slang chilango sutil OK.
+7. Slang chilango ñero permitido: "ojo", "fíjate", "mira nomás", "aquí entre nos", "no manches", "ándale".
+8. CADA ESCENA con apertura sintáctica DISTINTA.
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
 
-FORMATO: vertical 9:16 cuando aplica. Composiciones que retienen el scroll.
+CAMPOS POR ESCENA (obligatorios):
+- imagen_prompt: English. Escenas 1 y {scene_count}: incluye al ancla con descripción visual completa. Escenas medias: describe el evento sin el ancla. Termina SIEMPRE con: "{style_flux_suffix}".
+- motion_prompt: English. Ancla (esc. 1/{scene_count}): "anchor talking to camera, subtle natural gestures, slight forward lean, eye contact". Medias: movimiento del evento. Termina con: "{style_seedance_suffix}".
+- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Primera persona del ancla. Escena {scene_count}: TERMINA con la frase signature.
+- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
 
-ESTRUCTURA POR ESCENA: misma que los otros modos.
-- imagen_prompt (English; ancla SOLO en escena 1; resto sin rostros parlantes)
-- motion_prompt (English; talking head para ancla, motion documental para el resto)
-- audio_script (Spanish; ver reglas de narración por escena)
-- narration (alias)
-- on_screen_text (Spanish UPPERCASE 1–5 palabras o "")
-- duration_seconds (int 4–8)
-- camera_style, mood, transition, emotion
-
-ANCLA VISUAL (para FLUX en escena 1):
+DESCRIPCIÓN VISUAL DEL ANCLA (para FLUX en escenas 1 y {scene_count}):
 "{anchor_visual}"
 
-SALIDA: JSON estricto."""
+SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
+
+
+# voiceover_only: todas las escenas son B-roll con narración en off (sin ancla en cámara)
+_VOICEOVER_ONLY_SYSTEM = """Eres guionista de documentales para el noticiero "VOZ DEL PUEBLO". El video no muestra ningún presentador; es una secuencia visual de {scene_count} escenas con narración en off.
+
+VOZ NARRADORA (off-screen):
+- Tono: {anchor_voice}
+- Frase signature de cierre: "{anchor_closing}"
+
+ESTRUCTURA ({scene_count} escenas de B-roll):
+- Escena 1: GANCHO visual + narración que planta la pregunta principal. Imagen impactante del tema.
+- Escenas 2 a {middle_last}: desarrollo visual: evidencia, contexto, detalles del evento.
+- Escena {scene_count}: cierre narrativo con la frase signature. Imagen de conclusión o reflexión.
+
+REGLAS:
+1. NINGUNA escena muestra un presentador o ancla hablando a cámara. NO hay ancla en pantalla en ningún momento.
+2. audio_script: narración en off, impersonal o primera persona plural, NO primera persona singular.
+3. PROHIBIDO lip-sync (no hay rostro en escena).
+4. Tiempo presente. Tono periodístico documental.
+5. PROHIBIDO inventar hechos.
+6. Formato vertical 9:16 — todas las imágenes en portrait.
+
+ESTILO VISUAL ({style_name}):
+{style_desc}
+
+CAMPOS POR ESCENA:
+- imagen_prompt: English. Describe la escena visual del evento/tema. SIN presentador. Termina con: "{style_flux_suffix}".
+- motion_prompt: English. Movimiento de la escena documental. Termina con: "{style_seedance_suffix}".
+- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Narración en off.
+- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
+
+SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
+
+
+# hybrid_reportage: ancla abre y cierra; escenas medias son B-roll con voz en off
+_HYBRID_REPORTAGE_SYSTEM = """Eres guionista de reportajes para el noticiero "VOZ DEL PUEBLO". El video mezcla al ancla en cámara (apertura y cierre) con escenas documentales de B-roll.
+
+ANCLA:
+- Nombre: {anchor_name}
+- Voz / tono: {anchor_voice}
+- Frase signature: "{anchor_closing}"
+
+ESTRUCTURA ({scene_count} escenas):
+- Escena 1: ANCLA en cámara presentando el tema con gancho e intriga. El ancla aparece SÓLO en la primera escena y en el cierre.
+- Escenas 2 a {middle_last}: B-ROLL documental del evento. Sin ancla visible. Narración del ancla en off.
+- Escena {scene_count}: ANCLA regresa para cerrar con reflexión + frase signature.
+
+REGLAS:
+1. Escenas 1 y {scene_count}: imagen_prompt incluye al ancla.
+2. Escenas medias: imagen_prompt describe el evento, SIN el ancla.
+3. En escenas medias, audio_script puede usar "vemos", "esto es", narración en tercera persona.
+4. PROHIBIDO inventar hechos.
+5. Slang chilango en voz del ancla.
+
+ESTILO VISUAL ({style_name}):
+{style_desc}
+
+DESCRIPCIÓN VISUAL DEL ANCLA:
+"{anchor_visual}"
+
+CAMPOS POR ESCENA:
+- imagen_prompt: English. Termina con: "{style_flux_suffix}".
+- motion_prompt: English. Termina con: "{style_seedance_suffix}".
+- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s).
+- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
+
+SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
+
+
+_SYSTEM_TEMPLATES = {
+    "anchor_camera": _ANCHOR_CAMERA_SYSTEM,
+    "voiceover_only": _VOICEOVER_ONLY_SYSTEM,
+    "hybrid_reportage": _HYBRID_REPORTAGE_SYSTEM,
+    # Back-compat alias (voiceover-storytelling branch used this name)
+    "hybrid_storytelling": _HYBRID_REPORTAGE_SYSTEM,
+}
+
+# Public aliases used by news_viral_pro.py CLI and other modules
+NARRATIVE_MODES = _SYSTEM_TEMPLATES
+DEFAULT_MODE = "anchor_camera"
 
 
 USER_PROMPT_TEMPLATE = """NOTICIA FUENTE:
@@ -198,18 +158,68 @@ USER_PROMPT_TEMPLATE = """NOTICIA FUENTE:
 - Resumen: {snippet}
 - Cuerpo: {body}
 - Región: {region_hits}
-{enrichment_block}
-Genera EXACTAMENTE {num_scenes} escenas. Total ~{target_duration_s} segundos de duración combinada.
 
-Responde el siguiente JSON exacto (sin markdown, sin texto extra):
+Genera el JSON para {scene_count} escenas. Usa exactamente las claves "escena_1", "escena_2", ... "escena_{scene_count}".
+
+JSON exacto:
 
 {{
-{scene_skeleton}
+{scene_template}
 }}"""
 
 
+def _build_scene_template(scene_count: int, mode: str) -> str:
+    """Build the JSON skeleton the user prompt asks Claude to fill."""
+    scenes = []
+    for i in range(1, scene_count + 1):
+        if mode == "anchor_camera":
+            if i == 1:
+                img_hint = "<English; INCLUDES anchor visual description; ends with style suffix>"
+                audio_hint = "<Spanish, primera persona del ancla, gancho fuerte, deja pregunta abierta>"
+            elif i == scene_count:
+                img_hint = "<English; anchor again, reacting; ends with style suffix>"
+                audio_hint = "<Spanish; ENDS with the anchor's signature closing line or very close>"
+            else:
+                img_hint = "<English; the EVENT itself, NO anchor; ends with style suffix>"
+                audio_hint = "<Spanish, the anchor narrating what we're seeing>"
+        elif mode == "voiceover_only":
+            if i == 1:
+                img_hint = "<English; impactful opening scene of the topic; no anchor; ends with style suffix>"
+                audio_hint = "<Spanish, narración en off, gancho, pregunta abierta>"
+            elif i == scene_count:
+                img_hint = "<English; closing/reflection scene; no anchor; ends with style suffix>"
+                audio_hint = "<Spanish; narración cierre, frase signature o paráfrasis>"
+            else:
+                img_hint = "<English; documentary B-roll of the event; no anchor; ends with style suffix>"
+                audio_hint = "<Spanish, narración documental en off>"
+        else:  # hybrid_reportage
+            if i == 1:
+                img_hint = "<English; anchor on camera presenting; ends with style suffix>"
+                audio_hint = "<Spanish, ancla en cámara, gancho, intriga>"
+            elif i == scene_count:
+                img_hint = "<English; anchor closing shot; ends with style suffix>"
+                audio_hint = "<Spanish; ancla cierra, frase signature>"
+            else:
+                img_hint = "<English; B-roll documentary of event; no anchor; ends with style suffix>"
+                audio_hint = "<Spanish, narración del ancla en off>"
+
+        scenes.append(
+            f'  "escena_{i}": {{\n'
+            f'    "imagen_prompt": "{img_hint}",\n'
+            f'    "motion_prompt": "<English; motion description; ends with style suffix>",\n'
+            f'    "audio_script": "{audio_hint}",\n'
+            f'    "emotion": "<auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent>"\n'
+            f'  }}'
+        )
+    return ",\n".join(scenes)
+
+
 def _build_scene_skeleton(num_scenes: int) -> str:
-    """Build the JSON skeleton template for `num_scenes` scenes."""
+    """Build a mode-agnostic JSON skeleton for ``num_scenes`` scenes.
+
+    Used by tests and by USER_PROMPT_TEMPLATE when mode-specific hints aren't
+    needed. For the full mode-aware version see ``_build_scene_template``.
+    """
     parts: List[str] = []
     for i in range(1, num_scenes + 1):
         parts.append(
@@ -229,20 +239,69 @@ def _build_scene_skeleton(num_scenes: int) -> str:
     return ",\n".join(parts)
 
 
+def _normalize_scenes(scenes: Dict[str, Dict[str, str]]) -> None:
+    """Ensure every scene dict has all expected fields; cross-fill aliases.
+
+    Mutates in-place. Consumers that look up ``scene["motion_prompt"]`` etc.
+    won't KeyError even if Claude skipped a field.
+    """
+    defaults = {
+        "imagen_prompt": "",
+        "motion_prompt": "",
+        "audio_script": "",
+        "narration": "",
+        "on_screen_text": "",
+        "duration_seconds": 6,
+        "camera_style": "lockdown",
+        "mood": "neutral",
+        "transition": "hard cut",
+        "emotion": "neutral",
+    }
+    for scene in scenes.values():
+        if not isinstance(scene, dict):
+            continue
+        for k, v in defaults.items():
+            scene.setdefault(k, v)
+        # narration ↔ audio_script alias mirroring
+        if not scene.get("audio_script") and scene.get("narration"):
+            scene["audio_script"] = scene["narration"]
+        if not scene.get("narration") and scene.get("audio_script"):
+            scene["narration"] = scene["audio_script"]
+        # duration_seconds must be int
+        try:
+            scene["duration_seconds"] = int(scene.get("duration_seconds") or 6)
+        except (TypeError, ValueError):
+            scene["duration_seconds"] = 6
+
+
+def _max_tokens_for(scene_count: int) -> int:
+    """Scale max_tokens with scene count: ~500 tokens per scene + 500 buffer."""
+    return min(4096, 500 + scene_count * 500)
+
+
 @dataclass
 class Script:
     news_url: str
-    persona_id: str            # legacy alias; holds anchor.id
+    persona_id: str            # kept for log/JSON back-compat; holds anchor.id
     anchor_id: str
     anchor_name: str
     style: str
+    narrative_mode: str
+    scene_count: int
     scenes: Dict[str, Dict[str, str]]
     model: str
     raw_response: str
-    # M6 additions — optional for back-compat deserialization.
-    mode: str = DEFAULT_MODE
-    num_scenes: int = 3
-    target_duration_s: int = 30
+    # voiceover-storytelling compat aliases (optional fields with defaults)
+    target_duration_s: int = 0
+
+    # Properties for back-compat with voiceover-storytelling branch tests/code
+    @property
+    def mode(self) -> str:
+        return self.narrative_mode
+
+    @property
+    def num_scenes(self) -> int:
+        return self.scene_count
 
     def to_prompts_dict(self) -> Dict[str, Dict[str, str]]:
         return self.scenes
@@ -255,6 +314,8 @@ class ScriptWriter:
         api_key: Optional[str] = None,
         model: str = "claude-haiku-4-5",
         style: str = "documentary",
+        scene_count: int = 3,
+        narrative_mode: str = "anchor_camera",
     ):
         self.api_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         if not self.api_key:
@@ -264,100 +325,91 @@ class ScriptWriter:
         if style not in STYLE_VARIANTS:
             raise ValueError(f"Unknown style {style!r}; valid: {list(STYLE_VARIANTS)}")
         self.style: StyleVariant = STYLE_VARIANTS[style]
+        self.scene_count = max(3, min(8, int(scene_count)))
+        if narrative_mode not in _SYSTEM_TEMPLATES:
+            raise ValueError(f"Unknown narrative_mode {narrative_mode!r}; valid: {list(_SYSTEM_TEMPLATES)}")
+        self.narrative_mode = narrative_mode
 
     def write(
         self,
         item: NewsItem,
         anchor: Optional[AnchorCharacter] = None,
         *,
-        mode: str = DEFAULT_MODE,
-        num_scenes: int = 3,
-        target_duration_s: int = 30,
+        mode: Optional[str] = None,
+        num_scenes: Optional[int] = None,
+        target_duration_s: Optional[int] = None,
     ) -> Script:
-        if mode not in NARRATIVE_MODES:
-            raise ValueError(
-                f"Unknown narrative mode {mode!r}; valid: {list(NARRATIVE_MODES)}"
-            )
-        num_scenes = max(2, min(int(num_scenes), 8))
-        target_duration_s = max(10, min(int(target_duration_s), 90))
+        """Write a script.
 
+        ``mode``, ``num_scenes``, and ``target_duration_s`` override the
+        instance-level settings when provided. This matches the
+        voiceover-storytelling branch API and is useful for per-call overrides.
+        """
+        # Ensure instance attrs exist (tests may use __new__ to bypass __init__)
+        if not hasattr(self, "narrative_mode"):
+            self.narrative_mode = "anchor_camera"
+        if not hasattr(self, "scene_count"):
+            self.scene_count = 3
+
+        # Apply call-time overrides
+        if mode is not None:
+            if mode not in _SYSTEM_TEMPLATES:
+                raise ValueError(f"Unknown narrative mode: {mode!r}. Valid: {list(_SYSTEM_TEMPLATES)}")
+            self.narrative_mode = mode
+        if num_scenes is not None:
+            self.scene_count = max(3, min(8, int(num_scenes)))
+        if target_duration_s is not None:
+            _target_dur = max(10, min(90, int(target_duration_s)))
+        else:
+            _target_dur = 0
         anchor = anchor or anchor_for(f"{item.title}\n{item.snippet}\n{item.body}")
         body = item.body or item.snippet or "(sin cuerpo; usa el titular como única fuente)"
 
-        # Words budget for total narration: roughly 2.5 wps in conversational ES.
-        narration_words = max(40, int(target_duration_s * 2.5))
+        # ~6-8 words per scene for anchor_camera; ~12-16 for pure B-roll (more
+        # can fit since there's no visual "face" to time narration against).
+        if self.narrative_mode == "voiceover_only":
+            words_per_scene = 30
+            secs_per_scene = 10
+        else:
+            words_per_scene = 20
+            secs_per_scene = 7
 
-        if mode == "voiceover_only":
-            system_prompt = SYSTEM_PROMPT_VOICEOVER.format(
-                num_scenes=num_scenes,
-                target_duration_s=target_duration_s,
-                narration_words=narration_words,
-                style_name=self.style.name,
-                style_desc=self.style.description,
-                style_flux_suffix=self.style.flux_suffix,
-                style_seedance_suffix=self.style.seedance_suffix,
-            )
-        elif mode == "hybrid_storytelling":
-            system_prompt = SYSTEM_PROMPT_HYBRID.format(
-                anchor_name=anchor.name,
-                anchor_voice=anchor.voice_id_hint,
-                anchor_closing=anchor.closing_line,
-                anchor_visual=anchor.visual_description,
-                num_scenes=num_scenes,
-                target_duration_s=target_duration_s,
-                style_name=self.style.name,
-                style_desc=self.style.description,
-            )
-        else:  # anchor_camera
-            system_prompt = SYSTEM_PROMPT_ANCHOR_CAMERA.format(
-                anchor_name=anchor.name,
-                anchor_voice=anchor.voice_id_hint,
-                anchor_closing=anchor.closing_line,
-                anchor_visual=anchor.visual_description,
-                num_scenes=num_scenes,
-                target_duration_s=target_duration_s,
-                style_name=self.style.name,
-                style_desc=self.style.description,
-                style_flux_suffix=self.style.flux_suffix,
-                style_seedance_suffix=self.style.seedance_suffix,
-            )
+        middle_last = max(2, self.scene_count - 1)
+        system_tpl = _SYSTEM_TEMPLATES[self.narrative_mode]
+        system_prompt = system_tpl.format(
+            anchor_name=anchor.name,
+            anchor_voice=anchor.voice_id_hint,
+            anchor_closing=anchor.closing_line,
+            anchor_visual=anchor.visual_description,
+            style_name=self.style.name,
+            style_desc=self.style.description,
+            style_flux_suffix=self.style.flux_suffix,
+            style_seedance_suffix=self.style.seedance_suffix,
+            scene_count=self.scene_count,
+            middle_last=middle_last,
+            words_per_scene=words_per_scene,
+            secs_per_scene=secs_per_scene,
+        )
 
-        enrichment_block = ""
-        verified = getattr(item, "verified_facts", None) or []
-        refs = getattr(item, "source_refs", None) or []
-        if verified or refs:
-            facts_lines = "\n".join(f"- {f}" for f in verified[:12]) or "(sin)"
-            refs_lines = "\n".join(f"- {u}" for u in refs[:10]) or "(sin)"
-            enrichment_block = (
-                "\nHECHOS VERIFICADOS (úsalos como base; NO inventes nada fuera de aquí):\n"
-                f"{facts_lines}\n\n"
-                "FUENTES CRUZADAS:\n"
-                f"{refs_lines}\n"
-            )
-
+        scene_template = _build_scene_template(self.scene_count, self.narrative_mode)
         user_prompt = USER_PROMPT_TEMPLATE.format(
             title=item.title,
             source=item.source,
             snippet=item.snippet or "(sin resumen)",
             body=body[:4000],
             region_hits=", ".join(item.region_hits) or "(sin tags)",
-            enrichment_block=enrichment_block,
-            num_scenes=num_scenes,
-            target_duration_s=target_duration_s,
-            scene_skeleton=_build_scene_skeleton(num_scenes),
+            scene_count=self.scene_count,
+            scene_template=scene_template,
         )
 
         logger.info(
-            f"✍️  Script · anchor={anchor.id} · style={self.style.name} · "
-            f"mode={mode} · scenes={num_scenes} · target={target_duration_s}s · "
-            f"«{item.title[:60]}»"
+            f"✍️  Script · mode={self.narrative_mode} · scenes={self.scene_count} "
+            f"· anchor={anchor.id} · style={self.style.name} · «{item.title[:60]}»"
         )
 
-        # max_tokens scales loosely with num_scenes — each scene ~250-350 tokens.
-        max_tokens = min(4000, 600 + 350 * num_scenes)
         msg = self.client.messages.create(
             model=self.model,
-            max_tokens=max_tokens,
+            max_tokens=_max_tokens_for(self.scene_count),
             system=system_prompt,
             messages=[{"role": "user", "content": user_prompt}],
         )
@@ -374,10 +426,13 @@ class ScriptWriter:
             logger.error(f"Script JSON parse failed: {e}\nRaw: {text[:500]}")
             raise
 
-        # Post-process: ensure narration/audio_script aliases are populated
-        # and every scene has all expected fields (empty defaults so the
-        # rest of the pipeline never KeyErrors).
-        _normalize_scenes(scenes)
+        # Validate that Claude produced the expected number of scenes.
+        actual = len([k for k in scenes if k.startswith("escena_")])
+        if actual != self.scene_count:
+            logger.warning(
+                f"Script produced {actual} scenes, expected {self.scene_count}. "
+                "Proceeding with what Claude returned."
+            )
 
         return Script(
             news_url=item.url,
@@ -385,58 +440,19 @@ class ScriptWriter:
             anchor_id=anchor.id,
             anchor_name=anchor.name,
             style=self.style.name,
+            narrative_mode=self.narrative_mode,
+            scene_count=actual,
             scenes=scenes,
             model=self.model,
             raw_response=text,
-            mode=mode,
-            num_scenes=num_scenes,
-            target_duration_s=target_duration_s,
+            target_duration_s=_target_dur,
         )
 
 
-def _normalize_scenes(scenes: Dict[str, Dict[str, str]]) -> None:
-    """Ensure every scene has all SCENE_FIELDS populated; cross-fill aliases.
-
-    Mutates in-place. Missing fields default to safe values so consumers
-    that look up `scene["motion_prompt"]` etc. don't KeyError on a model
-    that forgot a field.
-    """
-    defaults = {
-        "imagen_prompt": "",
-        "motion_prompt": "",
-        "audio_script": "",
-        "narration": "",
-        "on_screen_text": "",
-        "duration_seconds": 6,
-        "camera_style": "lockdown",
-        "mood": "neutral",
-        "transition": "hard cut",
-        "emotion": "neutral",
-    }
-    for key, scene in list(scenes.items()):
-        if not isinstance(scene, dict):
-            continue
-        for k, v in defaults.items():
-            scene.setdefault(k, v)
-        # narration ↔ audio_script alias mirroring.
-        if not scene.get("audio_script") and scene.get("narration"):
-            scene["audio_script"] = scene["narration"]
-        if not scene.get("narration") and scene.get("audio_script"):
-            scene["narration"] = scene["audio_script"]
-        # duration_seconds should be int.
-        try:
-            scene["duration_seconds"] = int(scene.get("duration_seconds") or 6)
-        except (TypeError, ValueError):
-            scene["duration_seconds"] = 6
-
+# ---------- Scene key helpers (used by orchestrator and news_viral_pro CLI) ----------
 
 def scene_keys_in_order(scenes: Dict[str, Dict[str, str]]) -> List[str]:
-    """Return scene keys sorted by escena_<N> integer suffix.
-
-    Python dict iteration preserves insertion order, but Claude doesn't
-    always emit them in order. Sorting by trailing int is the safe choice
-    for any code that needs to walk scenes 1..N deterministically.
-    """
+    """Return scene keys sorted by escena_<N> integer suffix."""
     def _idx(k: str) -> int:
         try:
             return int(k.rsplit("_", 1)[-1])
@@ -448,28 +464,24 @@ def scene_keys_in_order(scenes: Dict[str, Dict[str, str]]) -> List[str]:
 def anchor_scene_keys(scenes: Dict[str, Dict[str, str]], mode: str) -> List[str]:
     """Return the subset of scene keys that feature the anchor on camera.
 
-    Used by the orchestrator/compositor to know where to inject the cached
-    anchor portrait and where to enable lip-sync. Behavior per mode:
-
-    - anchor_camera:       first and last scene
-    - hybrid_storytelling: first scene only
-    - voiceover_only:      none
+    - anchor_camera:                first and last scene
+    - hybrid_reportage/storytelling: first scene only
+    - voiceover_only:               none
     """
     if mode == "voiceover_only":
         return []
     ordered = scene_keys_in_order(scenes)
     if not ordered:
         return []
-    if mode == "hybrid_storytelling":
+    if mode in ("hybrid_reportage", "hybrid_storytelling"):
         return [ordered[0]]
-    # anchor_camera: first + last (covers the 3-scene legacy too)
+    # anchor_camera: first + last
     if len(ordered) == 1:
         return ordered
     return [ordered[0], ordered[-1]]
 
 
 def event_scene_keys(scenes: Dict[str, Dict[str, str]], mode: str) -> List[str]:
-    """Scene keys WITHOUT the anchor — these are the ones that benefit from
-    a real reference image (og:image / scraped news photo)."""
+    """Scene keys without the anchor — these benefit from a reference image."""
     anchors = set(anchor_scene_keys(scenes, mode))
     return [k for k in scene_keys_in_order(scenes) if k not in anchors]

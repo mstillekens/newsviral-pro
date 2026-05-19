@@ -27,12 +27,56 @@ import replicate
 
 from spend_logger import record as record_spend
 from voice_uploader import resolve_voice_reference
+from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id
 
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
 )
 logger = logging.getLogger(__name__)
+
+
+# ---------- Negative prompts ----------
+
+# Global negative prompt applied to every FLUX and Seedance call.
+# These are the most common IA artifacts that destroy video credibility.
+DEFAULT_NEGATIVE_VISUAL_PROMPT = (
+    "text, watermark, logo, signature, subtitles, captions, "
+    "blurry, low quality, out of focus, "
+    "deformed hands, extra fingers, missing fingers, malformed hands, "
+    "distorted anatomy, extra limbs, missing limbs, "
+    "disfigured face, bad eyes, cross eyed, asymmetric eyes, "
+    "unnatural skin texture, duplicate body parts, "
+    "warped background, visual artifacts, "
+    "AI generated look, plastic skin, uncanny valley, "
+    "distorted text, illegible signs, random letters in frame"
+)
+
+# Per-mode negative prompts — appended to DEFAULT_NEGATIVE_VISUAL_PROMPT.
+_MODE_NEGATIVE_PROMPTS = {
+    "voiceover_only": (
+        "talking head, news anchor speaking to camera, lip sync, "
+        "presenter behind desk, person speaking directly to camera, "
+        "studio set, newsroom backdrop"
+    ),
+    "anchor_camera": (
+        "different person, inconsistent face, second anchor, "
+        "distorted mouth, bad lip sync, duplicate presenter, "
+        "floating head, disembodied face"
+    ),
+    "hybrid_reportage": (
+        "artificial newsroom, generic stock footage look, "
+        "news studio presenter desk, corporate boardroom aesthetic"
+    ),
+}
+
+
+def build_negative_prompt(narrative_mode: str = "anchor_camera") -> str:
+    """Return the combined negative prompt for the given narrative mode."""
+    mode_extra = _MODE_NEGATIVE_PROMPTS.get(narrative_mode, "")
+    if mode_extra:
+        return DEFAULT_NEGATIVE_VISUAL_PROMPT + ", " + mode_extra
+    return DEFAULT_NEGATIVE_VISUAL_PROMPT
 
 
 @dataclass
@@ -51,7 +95,7 @@ class ReplicateConfig:
 
     # Phase 4: image → video
     enable_video: bool = True
-    video_model: str = "bytedance/seedance-1-pro"
+    video_model: str = "seedance-1-pro"   # model_router key, NOT a raw Replicate ID
     video_duration: int = 8
     video_resolution: str = "1080p"
     video_aspect_ratio: str = "16:9"   # keep horizontal for now; 9:16 is a v2 flag
@@ -67,6 +111,11 @@ class ReplicateConfig:
     voice_model: str = "minimax"
     xtts_language: str = "es"        # BCP-47 language code for XTTS output
     xtts_cleanup_voice: bool = False  # denoise reference audio (for mic recordings)
+
+    # Negative prompts — reduces AI artifacts (deformed hands, text in frame, etc.)
+    # Set to "" to disable globally if a specific model doesn't support it.
+    narrative_mode: str = "anchor_camera"   # used to pick mode-specific negative prompt
+    use_negative_prompts: bool = True
 
 
 class RateLimiter:
@@ -88,6 +137,22 @@ def _is_rate_limit_error(exc: Exception) -> bool:
     """Detect Replicate's 429 / throttled responses across SDK versions."""
     msg = str(exc).lower()
     return "429" in msg or "throttled" in msg or "rate limit" in msg
+
+
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    """Detect errors that mean the model itself doesn't exist or isn't accessible.
+
+    These should NOT be retried — the model is gone, not temporarily busy.
+    """
+    msg = str(exc).lower()
+    return (
+        "not found" in msg or
+        "404" in msg or
+        "model not found" in msg or
+        "does not exist" in msg or
+        "no such model" in msg or
+        "model is not available" in msg
+    )
 
 
 async def _backoff_for_rate_limit(label: str, attempt: int) -> None:
@@ -138,7 +203,7 @@ class ReplicateOrchestrator:
             return anchor_portrait_url
 
         use_canny = bool(reference_image_url)
-        model = "black-forest-labs/flux-canny-pro" if use_canny else "black-forest-labs/flux-pro"
+        model = IMAGE_MODELS["flux-canny-pro"].replicate_id if use_canny else IMAGE_MODELS["flux-pro"].replicate_id
 
         rl_retries = 0  # rate-limit retries don't count against real failures
         attempt = 0
@@ -153,7 +218,12 @@ class ReplicateOrchestrator:
                     mock.touch()
                     return f"mock://{mock}"
 
+                neg = (
+                    build_negative_prompt(self.config.narrative_mode)
+                    if self.config.use_negative_prompts else ""
+                )
                 if use_canny:
+                    # flux-canny-pro: still uses guidance/steps
                     inputs = {
                         "prompt": prompt[:500],
                         "control_image": reference_image_url,
@@ -161,12 +231,17 @@ class ReplicateOrchestrator:
                         "steps": 50,
                         "output_format": "jpg",
                     }
+                    if neg:
+                        inputs["negative_prompt"] = neg[:500]
                 else:
+                    # flux-2-pro: no guidance/steps params — aspect_ratio + output_format only
+                    flux_aspect = self.config.video_aspect_ratio  # "9:16" or "16:9"
                     inputs = {
                         "prompt": prompt[:500],
-                        "guidance": 3.5,
-                        "num_inference_steps": 50,
-                        "aspect_ratio": self.config.video_aspect_ratio,
+                        "aspect_ratio": flux_aspect,
+                        "output_format": "jpg",
+                        "output_quality": 90,
+                        "safety_tolerance": 3,
                     }
 
                 output = await asyncio.wait_for(
@@ -198,7 +273,7 @@ class ReplicateOrchestrator:
                 if use_canny and attempt == self.config.max_retries - 2:
                     logger.warning(f"⚠️  [IMG-{index+1}] canny failing, falling back to text-only")
                     use_canny = False
-                    model = "black-forest-labs/flux-pro"
+                    model = IMAGE_MODELS["flux-pro"].replicate_id
                 attempt += 1
                 if attempt < self.config.max_retries:
                     await asyncio.sleep(min(2 ** attempt, 60))
@@ -271,14 +346,21 @@ class ReplicateOrchestrator:
     # ----- VIDEO CLIPS (Seedance) -----
 
     async def _animate_single(self, image_url: str, motion_prompt: str, index: int) -> str:
-        """Seedance image-to-video. Returns local mp4 path."""
+        """Seedance (or other video model) image-to-video. Returns local mp4 path."""
         rl_retries = 0
         attempt = 0
+        # Resolve raw Replicate model ID from the model_router key.
+        try:
+            replicate_video_id = resolve_replicate_video_id(self.config.video_model)
+        except ValueError as e:
+            logger.error(f"❌ [VID-{index+1}] {e}")
+            raise
+        active_model_key = self.config.video_model
         while attempt < self.config.max_retries:
             try:
                 await self.rate_limiter.acquire()
                 logger.info(
-                    f"🎬 [VID-{index+1}] Seedance (try {attempt+1}/{self.config.max_retries}) "
+                    f"🎬 [VID-{index+1}] {active_model_key} (try {attempt+1}/{self.config.max_retries}) "
                     f"motion={motion_prompt[:60]!r}"
                 )
 
@@ -292,22 +374,44 @@ class ReplicateOrchestrator:
                     mock.touch()
                     return str(mock)
 
+                model_spec = VIDEO_MODELS.get(active_model_key)
+                supports_image = model_spec.supports_image_input if model_spec else True
+                is_veo = active_model_key.startswith("veo")
+                is_seedance2 = active_model_key == "seedance-2-pro"
+
+                # Veo duration must be 4, 6, or 8 — clamp to nearest valid value
+                duration_val = self.config.video_duration
+                if is_veo:
+                    veo_valid = [4, 6, 8]
+                    duration_val = min(veo_valid, key=lambda d: abs(d - duration_val))
+
+                video_inputs: Dict = {
+                    "prompt": motion_prompt[:500] or "subtle camera push-in, natural light",
+                    "duration": duration_val,
+                    "aspect_ratio": self.config.video_aspect_ratio,
+                }
+                if supports_image and image_url and not image_url.startswith("mock://"):
+                    video_inputs["image"] = image_url
+                # Seedance 2.0 generates native audio — we always disable it since we use MiniMax/Gemini TTS
+                if is_seedance2:
+                    video_inputs["generate_audio"] = False
+                # resolution param: Seedance accepts it, Veo accepts it too (720p/1080p)
+                video_inputs["resolution"] = self.config.video_resolution
+                if self.config.use_negative_prompts and (model_spec is None or model_spec.supports_negative_prompt):
+                    neg = build_negative_prompt(self.config.narrative_mode)
+                    video_inputs["negative_prompt"] = neg[:500]
+                    logger.debug(f"🚫 [VID-{index+1}] negative_prompt set ({len(neg)} chars)")
+
                 output = await asyncio.wait_for(
                     asyncio.to_thread(
                         self.client.run,
-                        self.config.video_model,
-                        input={
-                            "image": image_url,
-                            "prompt": motion_prompt[:500] or "subtle camera push-in, natural light",
-                            "duration": self.config.video_duration,
-                            "resolution": self.config.video_resolution,
-                            "aspect_ratio": self.config.video_aspect_ratio,
-                        },
+                        replicate_video_id,
+                        input=video_inputs,
                     ),
                     timeout=self.config.timeout_video_min * 60 + 60,
                 )
                 url = str(output)
-                record_spend(self.config.video_model, scene=f"escena_{index+1}")
+                record_spend(replicate_video_id, scene=f"escena_{index+1}")
                 logger.info(f"✅ [VID-{index+1}] mp4 URL ready")
                 local = await self._download_file(url, f"video_{index+1}.mp4")
                 return str(local)
@@ -325,6 +429,16 @@ class ReplicateOrchestrator:
                     if rl_retries > 10:
                         raise
                     await _backoff_for_rate_limit(f"VID-{index+1}", rl_retries)
+                    continue
+                if _is_model_unavailable_error(e) and active_model_key != "seedance-1-pro":
+                    # Experimental model not available — fall back ONCE to the stable default.
+                    logger.warning(
+                        f"⚠️  [VID-{index+1}] Model {active_model_key!r} unavailable "
+                        f"({e}). Falling back to seedance-1-pro."
+                    )
+                    active_model_key = "seedance-1-pro"
+                    replicate_video_id = resolve_replicate_video_id("seedance-1-pro")
+                    attempt = 0   # reset retries for the fallback model
                     continue
                 logger.error(f"❌ [VID-{index+1}] {e}")
                 attempt += 1
@@ -504,7 +618,14 @@ class ReplicateOrchestrator:
         image_urls: Dict[str, str],
         motion_prompts: List[str],
     ) -> Dict[str, str]:
-        """Parallel Seedance animations. {scene_N: local_mp4_path}."""
+        """Parallel video animations. {scene_N: local_mp4_path}.
+
+        Returns empty dict when video_model is 'disabled' — callers should
+        fall back to the still-image compose path in that case.
+        """
+        if self.config.video_model == "disabled":
+            logger.info("🎬 Video model disabled; skipping animation")
+            return {}
         logger.info(f"🎬 Video batch: {len(image_urls)} clips via {self.config.video_model}")
         tasks = []
         for i, mp in enumerate(motion_prompts):
@@ -715,7 +836,12 @@ class ReplicateOrchestrator:
 
     # ----- ORCHESTRATION -----
 
-    async def orchestrate_parallel(self, prompts: Dict[str, Dict], config=None) -> Dict:
+    async def orchestrate_parallel(
+        self,
+        prompts: Dict[str, Dict],
+        config=None,
+        cover_params: Optional[Dict] = None,
+    ) -> Dict:
         """Run full Replicate pipeline.
 
         Input shape: {
@@ -723,16 +849,23 @@ class ReplicateOrchestrator:
             "escena_2": {...},
             ...
         }
+        Optional cover_params: {
+            "news_title": str, "anchor": AnchorCharacter, "style": StyleVariant,
+            "narrative_mode": str, "brand_style": BrandStyle,
+            "cover_text": str, "filename": str, "ffmpeg_bin": str,
+        }
 
         Output shape (enable_video=True):
             {"imagenes": {...},     # local paths (optional)
              "videos":   {...},     # local mp4 paths
              "audios":   {...},     # local mp3 paths
+             "cover":    str|None,  # local cover jpg path
              "metadata": {...}}
 
         Output shape (enable_video=False):
-            {"imagenes": {...},     # local paths
+            {"imagenes": {...},
              "audios":   {...},
+             "cover":    str|None,
              "metadata": {...}}
         """
         logger.info("=" * 70)
@@ -760,6 +893,26 @@ class ReplicateOrchestrator:
         audios_task = asyncio.create_task(
             self.generate_audio_batch(audio_scripts, voice_params, emotions)
         )
+
+        # Cover generation runs in parallel with everything else (no dependencies).
+        cover_task = None
+        if cover_params and not self.config.skip_replicate:
+            from cover_generator import CoverGenerator
+            cover_gen = CoverGenerator(output_dir=self.output_dir)
+            cover_task = asyncio.create_task(
+                cover_gen.generate_and_save(
+                    news_title=cover_params.get("news_title", ""),
+                    anchor=cover_params["anchor"],
+                    style=cover_params["style"],
+                    narrative_mode=cover_params.get("narrative_mode", "anchor_camera"),
+                    brand_style=cover_params["brand_style"],
+                    replicate_client=self.client,
+                    rate_limiter=self.rate_limiter,
+                    cover_text=cover_params.get("cover_text", ""),
+                    filename=cover_params.get("filename", "cover.jpg"),
+                    ffmpeg_bin=cover_params.get("ffmpeg_bin", "ffmpeg"),
+                )
+            )
 
         if self.config.enable_video:
             # FLUX URLs (text-only, canny, or cached anchor portrait) → Seedance → local mp4
@@ -789,6 +942,15 @@ class ReplicateOrchestrator:
 
         if audios_task is not None:
             audios = await audios_task
+
+        # Collect cover (non-blocking — if it failed, cover_path is None)
+        cover_path: Optional[str] = None
+        if cover_task is not None:
+            try:
+                cover_path = await cover_task
+            except Exception as e:
+                logger.warning(f"Cover task raised unexpectedly: {e}")
+
         elapsed = (datetime.now() - start).total_seconds() / 60
 
         n_scenes = len(image_prompts)
@@ -799,6 +961,7 @@ class ReplicateOrchestrator:
             "imagenes": images,
             "videos": videos,
             "audios": audios,
+            "cover": cover_path,
             "metadata": {
                 "total_escenas": n_scenes,
                 "elapsed_minutes": round(elapsed, 1),

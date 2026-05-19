@@ -12,8 +12,18 @@
 <div class="videos">
   {% for v in items %}
   <article class="video">
+    {% if v.cover_path %}
+    <div class="video-cover-wrap">
+      <img class="video-cover" src="/cover/{{ v.id }}" alt="Portada TikTok" loading="lazy">
+    </div>
+    {% endif %}
     <h2>{{ v.title }}</h2>
-    <p class="meta">{{ v.source }} · Ancla {{ v.anchor or "?" }} · {{ v.finished[:16].replace("T", " ") }}</p>
+    <p class="meta">
+      {{ v.source }}
+      · Ancla {{ v.anchor or "?" }}
+      {% if v.options %} · {{ (v.options.narrative_mode or "anchor_camera").replace("_"," ") }} · {{ v.options.scene_count or 3 }}esc{% endif %}
+      · {{ v.finished[:16].replace("T", " ") }}
+    </p>
     <video controls playsinline preload="metadata" src="/video/{{ v.id }}"></video>
     <p class="download"><a href="/video/{{ v.id }}" download>Descargar mp4</a></p>
   </article>

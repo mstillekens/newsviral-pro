@@ -7,6 +7,14 @@
   <title>{% block title %}Voz del Pueblo{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="manifest" href="/static/manifest.json">
+  <!-- Mermaid: loaded async so it never blocks render -->
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({ startOnLoad: true, theme: 'base',
+      themeVariables: { primaryColor: '#235B4E', primaryTextColor: '#fff',
+                        edgeLabelBackground: '#F6F4EE', lineColor: '#9F2241' }
+    });
+  </script>
 </head>
 <body>
   <header>

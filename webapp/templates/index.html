@@ -13,113 +13,348 @@
   <button type="submit">↻ Refrescar noticias QR</button>
 </form>
 
-{% set mode_labels = {
-  "anchor_camera": "ancla a cámara",
-  "voiceover_only": "voz en off",
-  "hybrid_storytelling": "híbrido"
-} %}
 <details class="settings">
   <summary>
     ⚙️ Ajustes del video
     <span class="settings-tags">
-      <span class="tag">{{ mode_labels[current_mode] or current_mode }}</span>
+      {% if current_applied_preset %}<span class="tag preset">{{ current_applied_preset.replace('_',' ') }}</span>{% endif %}
       <span class="tag">{{ current_style }}</span>
-      <span class="tag">{{ current_num_scenes }} esc</span>
-      <span class="tag">{{ current_target_duration }}s</span>
+      <span class="tag">{{ current_narrative_mode.replace('_',' ') }}</span>
+      <span class="tag">{{ current_scene_count }}esc</span>
       {% if current_lipsync %}<span class="tag on">lip-sync</span>{% endif %}
       {% if current_vertical %}<span class="tag on">9:16</span>{% endif %}
+      {% if current_background_music_enabled %}
+        {% if has_real_music %}<span class="tag on">música</span>{% else %}<span class="tag warn">música ⚠️ test</span>{% endif %}
+      {% endif %}
     </span>
   </summary>
-  <form action="/settings" method="post" class="settings-form" id="settings-form">
-    <label>Modo narrativo
-      <select name="narrative_mode" id="narrative-mode">
-        {% for m in narrative_modes %}
-        <option value="{{ m }}" {% if m == current_mode %}selected{% endif %}>{{ mode_labels[m] or m }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>Estilo visual
-      <select name="style">
-        {% for s in style_options %}
-        <option value="{{ s }}" {% if s == current_style %}selected{% endif %}>{{ s }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>Número de escenas
-      <select name="num_scenes">
-        {% for n in [3, 4, 5, 6] %}
-        <option value="{{ n }}" {% if n == current_num_scenes %}selected{% endif %}>{{ n }} escenas</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>Duración objetivo
-      <select name="target_duration">
-        {% for d in [15, 30, 45, 60] %}
-        <option value="{{ d }}" {% if d == current_target_duration %}selected{% endif %}>{{ d }} segundos</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label class="toggle" id="lipsync-toggle">
-      <input type="checkbox" name="lipsync" value="on" {% if current_lipsync %}checked{% endif %} id="lipsync-input">
-      <span>Lip-sync (+$0.10/video) — boca se mueve con la voz<br><small class="hint" id="lipsync-hint" style="display:none">Auto-desactivado en modo voz en off (no hay ancla en cámara).</small></span>
-    </label>
-    <label class="toggle">
-      <input type="checkbox" name="vertical" value="on" {% if current_vertical %}checked{% endif %}>
-      <span>Vertical 9:16 — para Reels/TikTok/celular</span>
-    </label>
-    <label class="field-label">
-      <span>Voz</span>
-      <select name="voice_model" id="voice-model-sel">
-        <option value="minimax" {% if (current_settings.voice_model|default('minimax')) == 'minimax' %}selected{% endif %}>MiniMax TTS (default)</option>
-        <option value="xtts-v2" {% if (current_settings.voice_model|default('minimax')) == 'xtts-v2' %}selected{% endif %}>XTTS v2 — clon de voz propio (~$0.09/escena)</option>
-      </select>
-    </label>
-    <div id="xtts-options" style="display:none;padding-left:1rem;border-left:2px solid #9F2241">
-      <label class="field-label">
-        <span>Idioma XTTS</span>
-        <select name="xtts_language">
-          <option value="es" {% if (current_settings.xtts_language|default('es')) == 'es' %}selected{% endif %}>Español (es)</option>
-          <option value="en" {% if (current_settings.xtts_language|default('es')) == 'en' %}selected{% endif %}>English (en)</option>
+  <form action="/settings" method="post" class="settings-form">
+
+    <fieldset class="settings-group">
+      <legend>Narrativa</legend>
+      <label>Modo narrativo
+        <select name="narrative_mode">
+          {% for value, label in narrative_modes %}
+          <option value="{{ value }}" {% if value == current_narrative_mode %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Número de escenas: <strong id="scene-count-val">{{ current_scene_count }}</strong>
+        <input type="range" name="scene_count" min="3" max="8" step="1"
+               value="{{ current_scene_count }}"
+               oninput="document.getElementById('scene-count-val').textContent=this.value">
+      </label>
+    </fieldset>
+
+    <fieldset class="settings-group">
+      <legend>Visual</legend>
+      <label>Estilo visual
+        <select name="style">
+          {% for s in style_options %}
+          <option value="{{ s }}" {% if s == current_style %}selected{% endif %}>{{ s }}</option>
+          {% endfor %}
         </select>
       </label>
       <label class="toggle">
-        <input type="checkbox" name="xtts_cleanup_voice" value="on" {% if current_settings.get('xtts_cleanup_voice') %}checked{% endif %}>
-        <span>Limpiar audio de referencia (denoiser — para grabaciones con micrófono)</span>
+        <input type="checkbox" name="vertical" value="on" {% if current_vertical %}checked{% endif %}>
+        <span>Vertical 9:16 — para Reels/TikTok/celular</span>
       </label>
-      <p class="hint" style="margin-top:0.25rem">Pon tu archivo de voz en <code>anchor_voices/&lt;anchor_id&gt;.wav</code> o configura <code>XTTS_VOICE_DON_POLIBRUH=https://…</code> en tu .env</p>
-    </div>
+      <label class="toggle">
+        <input type="checkbox" name="generate_cover" value="on" {% if current_generate_cover %}checked{% endif %}>
+        <span>Generar portada TikTok estática (FLUX 9:16)</span>
+      </label>
+    </fieldset>
+
+    <fieldset class="settings-group">
+      <legend>Modelos</legend>
+      <label>Modelo de video
+        <select name="video_model">
+          {% for value, label in video_models %}
+          <option value="{{ value }}" {% if value == current_video_model %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" name="lipsync" value="on" {% if current_lipsync %}checked{% endif %}>
+        <span>Lip-sync (+$0.10/video) — solo en modo Ancla en Cámara</span>
+      </label>
+      <label class="field-label">
+        <span>Voz</span>
+        <select name="voice_model" id="voice-model-sel">
+          <option value="minimax" {% if (current_settings.voice_model|default('minimax')) == 'minimax' %}selected{% endif %}>MiniMax TTS (default)</option>
+          <option value="xtts-v2" {% if (current_settings.voice_model|default('minimax')) == 'xtts-v2' %}selected{% endif %}>XTTS v2 — clon de voz propio (~$0.09/escena)</option>
+        </select>
+      </label>
+      <div id="xtts-options" style="display:none;padding-left:1rem;border-left:2px solid #9F2241">
+        <label class="field-label">
+          <span>Idioma XTTS</span>
+          <select name="xtts_language">
+            <option value="es" {% if (current_settings.xtts_language|default('es')) == 'es' %}selected{% endif %}>Español (es)</option>
+            <option value="en" {% if (current_settings.xtts_language|default('es')) == 'en' %}selected{% endif %}>English (en)</option>
+          </select>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" name="xtts_cleanup_voice" value="on" {% if current_settings.get('xtts_cleanup_voice') %}checked{% endif %}>
+          <span>Limpiar audio de referencia (denoiser)</span>
+        </label>
+        <p class="hint" style="margin-top:0.25rem">Pon tu archivo en <code>anchor_voices/&lt;anchor_id&gt;.wav</code> o configura <code>XTTS_VOICE_DON_POLIBRUH=https://…</code></p>
+      </div>
+    </fieldset>
+
+    <fieldset class="settings-group">
+      <legend>Música y Audio (M13)</legend>
+      {% if not has_real_music %}
+      <div class="hint warn-box">
+        Sin tracks de producción en <code>assets/music/</code>.
+        <a href="/assets">Ver assets</a> · <a href="/assets/music/README.md">README</a>
+      </div>
+      {% endif %}
+      <label class="toggle">
+        <input type="checkbox" name="background_music_enabled" value="on"
+               {% if current_background_music_enabled %}checked{% endif %}>
+        <span>Música de fondo
+          {% if not has_real_music %}<span class="badge-warn">solo test asset</span>{% endif %}
+        </span>
+      </label>
+      <label>Estilo de música
+        <select name="music_style">
+          {% for value, label in music_styles %}
+          <option value="{{ value }}" {% if value == current_music_style %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" name="ducking_enabled" value="on"
+               {% if current_ducking_enabled %}checked{% endif %}>
+        <span>Ducking automático — baja música cuando hay voz</span>
+      </label>
+      <label>Loudness objetivo (LUFS)
+        <input type="number" name="target_loudness_lufs" step="0.5" min="-40" max="-6"
+               value="{{ current_target_loudness_lufs }}" style="width:80px">
+        <span class="hint-inline">EBU R128: -16 LUFS para TikTok/Reels</span>
+      </label>
+    </fieldset>
+
+    <fieldset class="settings-group">
+      <legend>Publicación</legend>
+      <label class="toggle">
+        <input type="checkbox" name="require_manual_approval" value="on"
+               {% if current_require_manual_approval %}checked{% endif %}>
+        <span>Revisión manual antes de marcar como listo — requerida en High Quality Publish</span>
+      </label>
+    </fieldset>
+
     <button type="submit">Guardar ajustes</button>
     <p class="hint">Los próximos videos que generes usarán estos ajustes.</p>
   </form>
 </details>
-<script>
-  // When narrative_mode = voiceover_only, lip-sync makes no sense (no anchor
-  // on camera). Disable the toggle visually + uncheck so the form submit
-  // sends lipsync="" which the backend honors.
-  (function() {
-    var modeSel = document.getElementById('narrative-mode');
-    var lipInput = document.getElementById('lipsync-input');
-    var lipHint = document.getElementById('lipsync-hint');
-    var lipToggle = document.getElementById('lipsync-toggle');
-    function sync() {
-      var isVO = modeSel.value === 'voiceover_only';
-      lipInput.disabled = isVO;
-      if (isVO) {
-        lipInput.checked = false;
-        lipHint.style.display = 'inline';
-        lipToggle.style.opacity = '0.5';
-      } else {
-        lipHint.style.display = 'none';
-        lipToggle.style.opacity = '1';
-      }
-    }
-    if (modeSel && lipInput) {
-      modeSel.addEventListener('change', sync);
-      sync();
-    }
-  })();
 
-  // Show/hide XTTS options based on voice model selection
+<details class="settings presets-panel">
+  <summary>
+    🎛️ Presets operativos
+    {% if current_applied_preset %}<span class="settings-tags"><span class="tag preset">activo: {{ current_applied_preset.replace('_',' ') }}</span></span>{% endif %}
+  </summary>
+  <div class="presets-grid">
+    {% for p in presets %}
+    <div class="preset-card {% if p.id == current_applied_preset %}preset-active{% endif %}">
+      <div class="preset-emoji">{{ p.emoji }}</div>
+      <div class="preset-info">
+        <strong>{{ p.name }}</strong>
+        <p>{{ p.description }}</p>
+        <div class="preset-tags">
+          {% for tag in p.tags %}<span class="tag">{{ tag }}</span>{% endfor %}
+        </div>
+        <div class="preset-cost">${{ "%.2f"|format(p.estimated_cost_usd_low) }}–${{ "%.2f"|format(p.estimated_cost_usd_high) }} USD</div>
+      </div>
+      <form action="/api/presets/{{ p.id }}/apply" method="post" style="margin:0">
+        <button type="submit" class="{% if p.id == current_applied_preset %}btn-preset-active{% else %}btn-preset{% endif %}">
+          {% if p.id == current_applied_preset %}Activo{% else %}Aplicar{% endif %}
+        </button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="hint">Al aplicar un preset se llenan todos los ajustes. Puedes modificarlos después.</p>
+</details>
+
+<style>
+.warn-box { background: rgba(220,150,0,0.10); border: 1px solid rgba(220,150,0,0.25); border-radius: 8px; padding: 8px 12px; font-size: 12px; color: #7a5000; margin-bottom: 10px; }
+.badge-warn { display:inline-block; background: rgba(220,150,0,0.18); color: #7a5000; border-radius:10px; padding:1px 7px; font-size:11px; margin-left:4px; }
+.tag.warn { background: rgba(220,150,0,0.16); color: #7a5000; }
+.tag.preset { background: rgba(45,90,78,0.14); color: #1a4a3a; }
+.presets-panel { margin-top: 12px; }
+.presets-grid { display: flex; flex-direction: column; gap: 12px; padding: 12px 0; }
+.preset-card { display: flex; gap: 12px; align-items: flex-start; background: white; border-radius: 12px; padding: 14px; border: 1.5px solid rgba(0,0,0,0.07); }
+.preset-card.preset-active { border-color: #2D5A4E; background: rgba(45,90,78,0.04); }
+.preset-emoji { font-size: 28px; flex-shrink: 0; line-height: 1; }
+.preset-info { flex: 1; }
+.preset-info strong { font-size: 14px; }
+.preset-info p { font-size: 12px; color: #666; margin: 3px 0 6px; }
+.preset-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.preset-tags .tag { font-size: 10px; padding: 1px 6px; }
+.preset-cost { font-size: 11px; color: #999; }
+.btn-preset { padding: 6px 14px; border-radius: 8px; background: #2D5A4E; color: white; border: none; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.btn-preset-active { padding: 6px 14px; border-radius: 8px; background: rgba(45,90,78,0.12); color: #2D5A4E; border: 1.5px solid #2D5A4E; font-size: 12px; cursor: default; white-space: nowrap; }
+</style>
+
+{% if radar_stats and radar_stats.total_items %}
+<section class="radar-stats">
+  <div class="radar-row">
+    <div class="radar-cell"><strong>{{ radar_stats.total_items }}</strong><span>noticias</span></div>
+    <div class="radar-cell"><strong>{{ radar_stats.total_clusters }}</strong><span>clusters</span></div>
+    <div class="radar-cell"><strong>{{ radar_stats.total_sources }}</strong><span>fuentes</span></div>
+    <div class="radar-cell"><strong>{{ radar_stats.total_grouped }}</strong><span>agrupadas</span></div>
+  </div>
+  {% if radar_stats.top_clusters %}
+  <div class="radar-clusters">
+    {% for c in radar_stats.top_clusters %}
+      {% if c.cluster_size > 1 %}
+      <div class="radar-cluster-chip">
+        <span class="chip-count">{{ c.cluster_size }}×</span>
+        <span class="chip-title">{{ c.cluster_title }}</span>
+        {% if c.urgency_level == "alta" %}<span class="chip-badge urgency-alta">🔴</span>{% endif %}
+      </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if not pending %}
+  <p class="empty">No hay noticias pendientes.<br>Refresca arriba para traer las del día.</p>
+{% endif %}
+
+<div class="cards">
+  {% for item in pending %}
+  <article class="card">
+    <header class="card-head">
+      <div class="card-head-left">
+        <span class="score">{{ (item.score * 100)|int }}</span>
+        {% if item.urgency_level == "alta" %}<span class="badge urgency-alta">🔴 urgente</span>{% endif %}
+        {% if item.urgency_level == "media" %}<span class="badge urgency-media">🟡 importante</span>{% endif %}
+        {% if item.video_potential == "alto" %}<span class="badge vidpot-alto">📹 viral</span>{% endif %}
+        {% if item.cluster_size and item.cluster_size > 1 %}<span class="badge cluster-badge">{{ item.cluster_size }} fuentes</span>{% endif %}
+      </div>
+      <span class="source">{{ item.source }}</span>
+    </header>
+    <h2>{{ item.title }}</h2>
+    {% if item.score_reason %}<p class="score-reason">{{ item.score_reason }}</p>{% endif %}
+    <p class="snippet">{{ item.snippet[:200] }}</p>
+    {% if item.region_hits %}
+      <p class="regions">
+        {% for r in item.region_hits %}<span>{{ r }}</span>{% endfor %}
+        {% if item.category and item.category != "general" %}<span class="cat-tag">{{ item.category.replace("_"," ") }}</span>{% endif %}
+      </p>
+    {% endif %}
+    {% if item.editorial_warning %}<p class="editorial-warn">⚠ {{ item.editorial_warning }}</p>{% endif %}
+
+    {% if item.score_breakdown or item.coverage_sources or item.related_items %}
+    <details class="analisis">
+      <summary>Ver análisis</summary>
+      <div class="analisis-body">
+        {% if item.score_breakdown %}
+        <div class="breakdown-grid">
+          {% for key, val in item.score_breakdown.items() %}
+          <div class="breakdown-row">
+            <span class="bk-label">{{ key.replace("_score","").replace("_"," ") }}</span>
+            <div class="bk-bar-wrap"><div class="bk-bar" style="width:{{ [val*100,100]|min|int }}%"></div></div>
+            <span class="bk-val">{{ "%.2f"|format(val) }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% if item.coverage_sources and item.coverage_sources|length > 0 %}
+        <p class="analisis-label">Fuentes ({{ item.coverage_sources|length }}):</p>
+        <div class="coverage-chips">
+          {% for s in item.coverage_sources %}<span class="src-chip">{{ s }}</span>{% endfor %}
+        </div>
+        {% endif %}
+        {% if item.related_items %}
+        <p class="analisis-label">También cubre este tema:</p>
+        <ul class="related-list">
+          {% for r in item.related_items[:3] %}<li>{{ r.source }} — {{ r.title[:80] }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        <div class="intel-tags">
+          <span class="intel-tag">categoría: {{ item.category or "general" }}</span>
+          <span class="intel-tag">ciudadano: {{ item.citizen_relevance or "baja" }}</span>
+          <span class="intel-tag">video: {{ item.video_potential or "bajo" }}</span>
+          {% if item.region %}<span class="intel-tag">región: {{ item.region }}</span>{% endif %}
+        </div>
+      </div>
+    </details>
+    {% endif %}
+
+    <p class="published">{{ item.published_at[:16].replace("T", " ") }}</p>
+    <form action="/decide" method="post" class="decide">
+      <input type="hidden" name="url" value="{{ item.url }}">
+      <button type="submit" name="accept" value="no" class="no">✕ Pasar</button>
+      <button type="submit" name="accept" value="yes" class="yes">✓ Generar</button>
+    </form>
+  </article>
+  {% endfor %}
+</div>
+
+<style>
+/* Radar stats */
+.radar-stats { background: rgba(45,90,78,0.06); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; }
+.radar-row { display: flex; gap: 0; justify-content: space-around; text-align: center; margin-bottom: 8px; }
+.radar-cell { flex: 1; }
+.radar-cell strong { display: block; font-size: 20px; font-weight: 700; color: #2D5A4E; }
+.radar-cell span { font-size: 10px; color: #888; text-transform: uppercase; }
+.radar-clusters { display: flex; flex-wrap: wrap; gap: 6px; }
+.radar-cluster-chip { display: flex; align-items: center; gap: 4px; background: white; border-radius: 20px; padding: 3px 10px; font-size: 11px; border: 1px solid rgba(0,0,0,0.08); }
+.chip-count { font-weight: 700; color: #2D5A4E; }
+.chip-title { color: #444; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-badge { font-size: 10px; }
+
+/* Card intel badges */
+.card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+.card-head-left { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.score { font-size: 22px; font-weight: 800; color: #2D5A4E; line-height: 1; }
+.badge { display: inline-flex; align-items: center; border-radius: 10px; padding: 2px 7px; font-size: 10px; font-weight: 600; white-space: nowrap; }
+.urgency-alta { background: rgba(220,50,50,0.12); color: #a00; }
+.urgency-media { background: rgba(220,150,0,0.12); color: #7a5000; }
+.vidpot-alto { background: rgba(45,90,78,0.12); color: #2D5A4E; }
+.cluster-badge { background: rgba(90,60,200,0.10); color: #3d2b9e; }
+
+/* Score reason */
+.score-reason { font-size: 11px; color: #888; margin: 3px 0 5px; font-style: italic; }
+
+/* Category tag */
+.cat-tag { background: rgba(90,60,200,0.08); color: #3d2b9e; border-radius: 8px; padding: 1px 6px; font-size: 10px; }
+
+/* Editorial warning */
+.editorial-warn { font-size: 11px; color: #7a5000; background: rgba(220,150,0,0.08); border-radius: 6px; padding: 4px 8px; margin: 4px 0; }
+
+/* Ver análisis */
+.analisis { margin: 8px 0; }
+.analisis > summary { font-size: 11px; color: #2D5A4E; cursor: pointer; user-select: none; }
+.analisis-body { margin-top: 8px; }
+.analisis-label { font-size: 10px; color: #999; text-transform: uppercase; letter-spacing: 0.5px; margin: 8px 0 3px; }
+
+/* Breakdown bars */
+.breakdown-grid { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.breakdown-row { display: flex; align-items: center; gap: 6px; font-size: 10px; }
+.bk-label { width: 80px; color: #666; flex-shrink: 0; text-transform: capitalize; }
+.bk-bar-wrap { flex: 1; background: rgba(0,0,0,0.06); border-radius: 3px; height: 5px; overflow: hidden; }
+.bk-bar { height: 100%; background: #2D5A4E; border-radius: 3px; min-width: 2px; }
+.bk-val { width: 30px; text-align: right; color: #888; flex-shrink: 0; }
+
+/* Coverage chips */
+.coverage-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.src-chip { background: rgba(0,0,0,0.05); border-radius: 8px; padding: 1px 6px; font-size: 10px; color: #555; }
+
+/* Related list */
+.related-list { font-size: 11px; color: #666; margin: 0; padding-left: 14px; }
+.related-list li { margin-bottom: 2px; }
+
+/* Intel tags */
+.intel-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.intel-tag { font-size: 10px; background: rgba(0,0,0,0.04); border-radius: 8px; padding: 1px 7px; color: #777; }
+</style>
+<script>
   (function() {
     var voiceSel = document.getElementById('voice-model-sel');
     var xttsOpts = document.getElementById('xtts-options');
@@ -134,57 +369,5 @@
     }
   })();
 </script>
-
-{% if not pending %}
-  <p class="empty">No hay noticias pendientes.<br>Refresca arriba para traer las del día.</p>
-{% endif %}
-
-<div class="cards">
-  {% for item in pending %}
-  {# Back-compat: old runs may not have score_int / tier yet. #}
-  {% set score_int = item.score_int if item.score_int is defined else (item.score * 100)|int %}
-  {% set tier = item.tier if item.tier is defined else ('featured' if score_int >= 85 else ('good' if score_int >= 70 else 'regular')) %}
-  {% set src_count = item.source_count or 1 %}
-  {% set unconfirmed = item.unconfirmed if item.unconfirmed is defined else (src_count < 2) %}
-  <article class="card tier-{{ tier }}">
-    <header class="card-head">
-      <span class="score tier-{{ tier }}" title="Score editorial 0-100">{{ score_int }}</span>
-      <span class="source">{{ item.source }}</span>
-      {% if unconfirmed %}
-        <span class="badge unconfirmed" title="Sólo una fuente cubre esta noticia">Sin confirmar</span>
-      {% elif src_count >= 3 %}
-        <span class="badge verified" title="Cubierta por {{ src_count }} medios distintos">
-          ✓ {{ src_count }} fuentes
-        </span>
-      {% elif src_count == 2 %}
-        <span class="badge multi" title="Cubierta por 2 medios">{{ src_count }} fuentes</span>
-      {% endif %}
-    </header>
-    <h2>{{ item.title }}</h2>
-    <p class="snippet">{{ item.snippet[:240] }}</p>
-    {% if item.region_hits %}
-      <p class="regions">
-        {% for r in item.region_hits %}<span>{{ r }}</span>{% endfor %}
-      </p>
-    {% endif %}
-    {% if item.alternate_sources %}
-      <details class="alt-sources">
-        <summary>Ver otras fuentes ({{ item.alternate_sources|length }})</summary>
-        <ul>
-          {% for alt in item.alternate_sources %}
-            <li><a href="{{ alt.url }}" target="_blank" rel="noopener">{{ alt.outlet }}</a> — {{ alt.title[:100] }}</li>
-          {% endfor %}
-        </ul>
-      </details>
-    {% endif %}
-    <p class="published">{{ item.published_at[:16].replace("T", " ") }}</p>
-    <form action="/decide" method="post" class="decide">
-      <input type="hidden" name="url" value="{{ item.url }}">
-      <button type="submit" name="accept" value="no" class="no">✕ Pasar</button>
-      <button type="submit" name="accept" value="yes" class="yes">✓ Generar</button>
-    </form>
-  </article>
-  {% endfor %}
-</div>
 
 {% endblock %}
