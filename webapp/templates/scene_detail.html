@@ -1,0 +1,287 @@
+{% extends "base.html" %}
+{% block title %}{{ scene_id }} · {{ job_title }} · VOZ DEL PUEBLO{% endblock %}
+{% block content %}
+
+<div class="scene-header">
+  <a href="/job/{{ job_id }}" class="back-link">← Job {{ job_id }}</a>
+  <div class="scene-title-row">
+    <h1>{{ scene_id }}</h1>
+    <span class="badge {{ scene.status }}">{{ scene.status }}</span>
+    {% if scene.locked %}<span class="badge-pill locked-pill">🔒 Locked</span>{% endif %}
+    {% if scene.approved %}<span class="badge-pill approved-pill">✓ Aprobada</span>{% endif %}
+    {% if scene.is_anchor_scene %}<span class="badge-pill anchor-pill">⚓ Ancla</span>{% endif %}
+  </div>
+  <p class="scene-meta">
+    {{ (scene.scene_type or "event").replace("_"," ") }} ·
+    v{{ scene.version }} ·
+    {{ scene.video_model }} ·
+    {{ scene.duration_secs_configured }}s configurados
+    {% if scene.duration_secs_actual %}→ {{ "%.1f"|format(scene.duration_secs_actual) }}s real{% endif %}
+  </p>
+  {% if scene.error %}
+  <div class="error-box">⚠️ {{ scene.error }}</div>
+  {% endif %}
+  {% if scene.fallback_used %}
+  <div class="warning-box">↩ Fallback usado: {{ scene.fallback_used }}</div>
+  {% endif %}
+</div>
+
+<!-- ══════════ Actions ══════════ -->
+<section class="card-section actions-section">
+  <h2>Acciones</h2>
+  <div class="action-row">
+    {% if not scene.locked %}
+    <form method="post" action="/job/{{ job_id }}/scene/{{ scene_id }}/regenerate" style="display:inline">
+      <button type="submit" class="btn btn-primary"
+              onclick="return confirm('¿Regenerar {{ scene_id }}? Esto archivará la versión actual.')">
+        🔄 Regenerar
+      </button>
+    </form>
+    {% endif %}
+
+    {% if not scene.approved %}
+    <form method="post" action="/job/{{ job_id }}/scene/{{ scene_id }}/approve" style="display:inline">
+      <button type="submit" class="btn btn-success">✓ Aprobar</button>
+    </form>
+    {% else %}
+    <span class="btn btn-disabled">✓ Ya aprobada</span>
+    {% endif %}
+
+    {% if scene.locked %}
+    <form method="post" action="/job/{{ job_id }}/scene/{{ scene_id }}/unlock" style="display:inline">
+      <button type="submit" class="btn btn-secondary">🔓 Desbloquear</button>
+    </form>
+    {% else %}
+    <form method="post" action="/job/{{ job_id }}/scene/{{ scene_id }}/lock" style="display:inline">
+      <button type="submit" class="btn btn-secondary">🔒 Bloquear</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<!-- ══════════ Prompt Inspector ══════════ -->
+<section class="card-section">
+  <h2>Prompt Inspector</h2>
+  <div class="prompt-grid">
+
+    <div class="prompt-block">
+      <div class="prompt-label">
+        <span>Visual prompt → FLUX</span>
+        <button class="copy-btn" onclick="copyText(this)" data-target="vp">Copiar</button>
+      </div>
+      <pre id="vp" class="prompt-pre">{{ scene.visual_prompt or "(vacío)" }}</pre>
+    </div>
+
+    <div class="prompt-block">
+      <div class="prompt-label">
+        <span>Negative prompt → FLUX + Seedance</span>
+        <button class="copy-btn" onclick="copyText(this)" data-target="np">Copiar</button>
+      </div>
+      <pre id="np" class="prompt-pre">{{ scene.negative_prompt or "(usando default global)" }}</pre>
+    </div>
+
+    <div class="prompt-block">
+      <div class="prompt-label">
+        <span>Motion prompt → Seedance</span>
+        <button class="copy-btn" onclick="copyText(this)" data-target="mp">Copiar</button>
+      </div>
+      <pre id="mp" class="prompt-pre">{{ scene.motion_prompt or "(vacío)" }}</pre>
+    </div>
+
+    <div class="prompt-block">
+      <div class="prompt-label">
+        <span>Narración → MiniMax TTS (emoción: {{ scene.emotion or "neutral" }})</span>
+        <button class="copy-btn" onclick="copyText(this)" data-target="vt">Copiar</button>
+      </div>
+      <pre id="vt" class="prompt-pre">{{ scene.voiceover_text or "(vacío)" }}</pre>
+    </div>
+
+    {% if scene.on_screen_text %}
+    <div class="prompt-block">
+      <div class="prompt-label">
+        <span>Texto en pantalla (drawtext)</span>
+        <button class="copy-btn" onclick="copyText(this)" data-target="ost">Copiar</button>
+      </div>
+      <pre id="ost" class="prompt-pre">{{ scene.on_screen_text }}</pre>
+    </div>
+    {% endif %}
+
+  </div>
+</section>
+
+<!-- ══════════ Edit Scene ══════════ -->
+{% if not scene.locked %}
+<section class="card-section">
+  <h2>Editar escena</h2>
+  <form method="post" action="/job/{{ job_id }}/scene/{{ scene_id }}/update" class="edit-form">
+    <div class="form-group">
+      <label>Visual prompt</label>
+      <textarea name="visual_prompt" rows="3" class="form-input">{{ scene.visual_prompt or "" }}</textarea>
+    </div>
+    <div class="form-group">
+      <label>Negative prompt <span class="form-hint">(dejar vacío = usar default global)</span></label>
+      <textarea name="negative_prompt" rows="2" class="form-input">{{ scene.negative_prompt or "" }}</textarea>
+    </div>
+    <div class="form-group">
+      <label>Motion prompt</label>
+      <textarea name="motion_prompt" rows="2" class="form-input">{{ scene.motion_prompt or "" }}</textarea>
+    </div>
+    <div class="form-group">
+      <label>Narración (voiceover)</label>
+      <textarea name="voiceover_text" rows="3" class="form-input">{{ scene.voiceover_text or "" }}</textarea>
+    </div>
+    <div class="form-group">
+      <label>Texto en pantalla</label>
+      <input type="text" name="on_screen_text" class="form-input" value="{{ scene.on_screen_text or "" }}">
+    </div>
+    <div class="form-row">
+      <div class="form-group half">
+        <label>Duración (segundos)</label>
+        <input type="number" name="duration_secs_configured" class="form-input"
+               min="3" max="15" value="{{ scene.duration_secs_configured or 8 }}">
+      </div>
+      <div class="form-group half">
+        <label>Modelo de video</label>
+        <select name="video_model" class="form-input">
+          <option value="seedance-1-pro" {% if scene.video_model == "seedance-1-pro" %}selected{% endif %}>Seedance 1 Pro</option>
+          <option value="seedance-2-pro" {% if scene.video_model == "seedance-2-pro" %}selected{% endif %}>Seedance 2 Pro (experimental)</option>
+          <option value="disabled" {% if scene.video_model == "disabled" %}selected{% endif %}>Sin video (solo imagen)</option>
+        </select>
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">Guardar cambios</button>
+    <span class="form-note">Los cambios marcan la escena como needs_regen. Regenera para aplicarlos.</span>
+  </form>
+</section>
+{% else %}
+<section class="card-section locked-notice">
+  <h2>Edición bloqueada</h2>
+  <p>Esta escena está bloqueada. Desbloquea para poder editar sus prompts.</p>
+</section>
+{% endif %}
+
+<!-- ══════════ Outputs ══════════ -->
+<section class="card-section">
+  <h2>Outputs</h2>
+  <div class="output-grid">
+    {% if scene.video_output_path %}
+    <div class="output-block">
+      <div class="output-label">Video ({{ scene.video_model }})</div>
+      <video controls playsinline preload="metadata" src="/static/serve?path={{ scene.video_output_path }}">
+        <p>Video en: <code>{{ scene.video_output_path }}</code></p>
+      </video>
+    </div>
+    {% endif %}
+    {% if scene.image_output_path %}
+    <div class="output-block">
+      <div class="output-label">Imagen FLUX</div>
+      <p class="path-text"><code>{{ scene.image_output_path }}</code></p>
+    </div>
+    {% endif %}
+    {% if scene.audio_output_path %}
+    <div class="output-block">
+      <div class="output-label">Audio MiniMax</div>
+      <p class="path-text"><code>{{ scene.audio_output_path }}</code></p>
+    </div>
+    {% endif %}
+    {% if not scene.video_output_path and not scene.image_output_path and not scene.audio_output_path %}
+    <p class="no-outputs">Sin outputs generados aún.</p>
+    {% endif %}
+  </div>
+  {% if scene.quality_score is not none %}
+  <div class="quality-pill">Quality score: <strong>{{ "%.0f"|format(scene.quality_score) }}/100</strong></div>
+  {% endif %}
+</section>
+
+<!-- ══════════ Version History ══════════ -->
+{% if scene.versions %}
+<section class="card-section">
+  <h2>Historial de versiones</h2>
+  <div class="versions-list">
+    {% for v in scene.versions|reverse %}
+    <details class="version-entry">
+      <summary>
+        v{{ v.version }} · {{ (v.created_at or "")[:16].replace("T"," ") }}
+        {% if v.quality_score is not none %} · score={{ "%.0f"|format(v.quality_score) }}{% endif %}
+        {% if v.notes %} · {{ v.notes }}{% endif %}
+      </summary>
+      <div class="version-body">
+        {% if v.visual_prompt %}<div><strong>Visual:</strong> {{ v.visual_prompt[:200] }}</div>{% endif %}
+        {% if v.voiceover_text %}<div><strong>Voz:</strong> {{ v.voiceover_text[:200] }}</div>{% endif %}
+        {% if v.video_output_path %}<div><strong>Video:</strong> <code>{{ v.video_output_path }}</code></div>{% endif %}
+        {% if v.audio_output_path %}<div><strong>Audio:</strong> <code>{{ v.audio_output_path }}</code></div>{% endif %}
+        {% if v.error %}<div class="error-text"><strong>Error:</strong> {{ v.error }}</div>{% endif %}
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<script>
+function copyText(btn) {
+  const id = btn.getAttribute('data-target');
+  const el = document.getElementById(id);
+  if (!el) return;
+  navigator.clipboard.writeText(el.textContent.trim()).then(() => {
+    btn.textContent = '✓ Copiado';
+    setTimeout(() => btn.textContent = 'Copiar', 1500);
+  });
+}
+</script>
+
+<style>
+.scene-header { margin-bottom: 20px; }
+.back-link { color: var(--primary); font-size: 14px; font-weight: 600; display: inline-block; margin-bottom: 10px; }
+.scene-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.scene-title-row h1 { margin: 0; font-size: 22px; }
+.scene-meta { color: var(--ink-3); font-size: 13px; margin: 6px 0 0; }
+.error-box { background: var(--bad-soft, #fdf0ed); color: var(--bad, #B7472F); border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-top: 8px; }
+.warning-box { background: #fff8e1; color: #b45309; border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-top: 8px; }
+.badge-pill { border-radius: 20px; padding: 3px 10px; font-size: 12px; font-weight: 600; }
+.locked-pill { background: #ffe4b5; color: #92400e; }
+.approved-pill { background: #d1fae5; color: #065f46; }
+.anchor-pill { background: #dbeafe; color: #1e40af; }
+/* Card sections */
+.card-section { background: var(--surface); border-radius: var(--r-card); padding: 18px; margin-bottom: 16px; border: 1px solid var(--border); box-shadow: var(--shadow-sm); }
+.card-section h2 { font-size: 14px; font-weight: 700; margin: 0 0 14px; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; }
+.locked-notice p { color: var(--ink-3); font-size: 14px; }
+/* Actions */
+.action-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { display: inline-block; padding: 8px 16px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; }
+.btn-primary { background: var(--primary, #235B4E); color: #fff; }
+.btn-success { background: #15803d; color: #fff; }
+.btn-secondary { background: var(--surface-2, #f0ede4); color: var(--ink-2, #333); border: 1px solid var(--border); }
+.btn-disabled { background: #e5e7eb; color: #9ca3af; padding: 8px 16px; border-radius: 8px; font-size: 14px; font-weight: 600; }
+/* Prompt grid */
+.prompt-grid { display: flex; flex-direction: column; gap: 12px; }
+.prompt-block { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.prompt-label { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: var(--surface-2, #f5f5f0); font-size: 12px; font-weight: 600; color: var(--ink-3); border-bottom: 1px solid var(--border); }
+.prompt-pre { margin: 0; padding: 12px; font-family: monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; background: #fff; max-height: 200px; overflow-y: auto; }
+.copy-btn { background: none; border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; color: var(--primary); }
+/* Edit form */
+.edit-form { display: flex; flex-direction: column; gap: 14px; }
+.form-group { display: flex; flex-direction: column; gap: 5px; }
+.form-group label { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.form-hint { font-weight: 400; color: var(--ink-3); }
+.form-input { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 14px; background: var(--bg, #F6F4EE); font-family: inherit; resize: vertical; }
+.form-row { display: flex; gap: 12px; }
+.form-group.half { flex: 1; }
+.form-note { font-size: 12px; color: var(--ink-3); }
+/* Outputs */
+.output-grid { display: flex; flex-direction: column; gap: 10px; }
+.output-block { border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.output-label { font-size: 12px; font-weight: 600; color: var(--ink-3); margin-bottom: 6px; }
+.output-block video { width: 100%; border-radius: 4px; }
+.path-text code { font-size: 11px; word-break: break-all; color: var(--ink-3); }
+.no-outputs { color: var(--ink-3); font-size: 13px; }
+.quality-pill { display: inline-block; margin-top: 10px; background: #e6f4ea; color: #2d6a4f; border-radius: 20px; padding: 4px 12px; font-size: 13px; }
+/* Versions */
+.versions-list { display: flex; flex-direction: column; gap: 6px; }
+.version-entry summary { cursor: pointer; padding: 8px 10px; border-radius: 6px; background: var(--surface-2, #f5f5f0); font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.version-body { padding: 10px 12px; font-size: 13px; line-height: 1.6; color: var(--ink-2); border: 1px solid var(--border); border-top: none; border-radius: 0 0 6px 6px; }
+.version-body .error-text { color: var(--bad, #B7472F); }
+/* Actions section */
+.actions-section { }
+</style>
+{% endblock %}

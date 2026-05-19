@@ -146,12 +146,13 @@ class VideoCompositor:
 
         if videos:
             logger.info(f"🎨 Compose path: video clips ({len(videos)} scenes)")
-            return self._compose_from_clips(videos, audios)
+            return self._compose_from_clips(videos, audios, images=images)
         logger.info(f"🎨 Compose path: still images ({len(images)} scenes)")
         return self._compose_from_images(images, audios, scene_duration)
 
     def _compose_from_clips(
-        self, videos: Dict[str, str], audios: Dict[str, str]
+        self, videos: Dict[str, str], audios: Dict[str, str],
+        images: Optional[Dict[str, str]] = None,
     ) -> str:
         """Per-scene mux (clip + audio) then concat-demux the scenes.
 
@@ -174,10 +175,15 @@ class VideoCompositor:
             scene_file = self.work_dir / f"scene_{idx:02d}.mp4"
 
             # Sentinel handling: if Seedance failed for this scene, substitute
-            # a 5-second slate so the rest of the video still composes.
+            # a Ken Burns still from the reference image (if available), or a
+            # branded slate as last resort — so the rest of the video composes.
             if raw_clip == "FAILED":
-                logger.warning(f"⚠️  Scene {idx} ({key}) is FAILED — substituting slate")
-                slate_path = self._render_slate(idx, "ESCENA NO DISPONIBLE")
+                logger.warning(f"⚠️  Scene {idx} ({key}) is FAILED — substituting fallback")
+                ref_image = (images or {}).get(key, "")
+                if ref_image and Path(ref_image).exists():
+                    slate_path = self._render_ken_burns(idx, ref_image)
+                else:
+                    slate_path = self._render_slate(idx, key)
                 clip = Path(slate_path).resolve()
             else:
                 clip = Path(raw_clip).resolve()
@@ -263,7 +269,7 @@ class VideoCompositor:
             raise
 
         # 3. Branding pass (watermark; falls back to copy if drawtext fails).
-        logger.info("🎨 Applying Morena branding...")
+        logger.info("🎨 Applying brand pass...")
         branded_video = self.work_dir / "composed_branded.mp4"
         self.apply_branding(str(output_video), str(branded_video))
         return str(branded_video)
@@ -325,7 +331,7 @@ class VideoCompositor:
             logger.error(f"❌ Composition failed: {e.stderr.decode()[-1000:]}")
             raise
 
-        logger.info("🎨 Applying Morena branding...")
+        logger.info("🎨 Applying brand pass...")
         branded_video = self.work_dir / "composed_branded.mp4"
         self.apply_branding(str(output_video), str(branded_video))
         return str(branded_video)
@@ -356,6 +362,41 @@ class VideoCompositor:
         subprocess.run(cmd, capture_output=True, check=True, timeout=60)
         logger.info(f"🛑 Slate rendered: {slate_file}")
         return str(slate_file)
+
+    def _render_ken_burns(self, scene_idx: int, image_path: str, duration: float = 8.0) -> str:
+        """Animate a still reference image with a Ken Burns zoom-pan effect.
+
+        Used as a graceful fallback when Seedance fails: the reference image
+        is far more informative than a blank teal slate.  The effect is a
+        slow 15 % zoom-in from centre so motion graphics tools won't flag it
+        as a frozen frame.
+        """
+        kb_file = self.work_dir / f"kb_{scene_idx:02d}.mp4"
+        w, h = self.style.width, self.style.height
+        fps = self.style.fps
+        total_frames = int(duration * fps)
+
+        # zoompan: start at 1.0, end at 1.15, centre-anchored.
+        # d = total frames; s = output resolution.
+        zoom_expr = f"'min(zoom+0.0008,1.15)'"
+        x_expr = "'iw/2-(iw/zoom/2)'"
+        y_expr = "'ih/2-(ih/zoom/2)'"
+        vf = (
+            f"scale={w*2}:{h*2}:flags=lanczos,"
+            f"zoompan=z={zoom_expr}:x={x_expr}:y={y_expr}:d={total_frames}:s={w}x{h}:fps={fps},"
+            "setsar=1"
+        )
+        cmd = [
+            FFMPEG_BIN, "-y",
+            "-loop", "1", "-t", str(duration), "-i", image_path,
+            "-vf", vf,
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            "-pix_fmt", "yuv420p", "-an",
+            str(kb_file),
+        ]
+        subprocess.run(cmd, capture_output=True, check=True, timeout=120)
+        logger.info(f"🖼  Ken Burns fallback rendered: {kb_file}")
+        return str(kb_file)
 
     def _get_audio_duration(self, audio_path: str) -> float:
         """Get duration of audio file in seconds"""
@@ -498,6 +539,35 @@ class VideoCompositor:
             logger.warning(f"Audio normalization failed: {e}")
             return audio_path
 
+    def apply_global_audio_qa(self, input_video: str, output_video: str) -> str:
+        """Apply a global 500ms fade-out on the final composite audio.
+
+        Each scene already has its own 400ms per-scene fade, but the outro
+        card is generated with anullsrc (silence) and ends abruptly after
+        the stream-copy concat. This pass adds one final fade that prevents
+        the hard click at the very end of the exported file.
+
+        Video stream is stream-copied (no re-encode), so this is fast.
+        """
+        total_dur = self._get_audio_duration(input_video)
+        fade_start = max(0.0, total_dur - 0.5)
+        cmd = [
+            FFMPEG_BIN, "-y",
+            "-i", input_video,
+            "-af", f"afade=t=out:st={fade_start:.3f}:d=0.5",
+            "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            output_video,
+        ]
+        try:
+            subprocess.run(cmd, capture_output=True, check=True, timeout=300)
+            logger.info(f"🔊 Global audio QA: fade-out at {fade_start:.1f}s")
+        except subprocess.CalledProcessError as e:
+            logger.warning(f"Global audio QA failed, copying through: {e.stderr.decode()[-300:]}")
+            import shutil as _shutil
+            _shutil.copy2(input_video, output_video)
+        return output_video
+
     def export_mp4(self, video_path: str,
                    bitrate: Optional[str] = None,
                    resolution: Optional[str] = None) -> Dict:
@@ -515,6 +585,10 @@ class VideoCompositor:
         logger.info(f"📤 Exporting MP4...")
         logger.info(f"   Resolution: {resolution}")
         logger.info(f"   Bitrate: {bitrate}")
+
+        # Audio QA pass: global fade-out on the branded composite before encode.
+        qa_path = self.work_dir / "composed_qa.mp4"
+        video_path = self.apply_global_audio_qa(video_path, str(qa_path))
 
         output_file = self.output_dir / "video_viral.mp4"
 

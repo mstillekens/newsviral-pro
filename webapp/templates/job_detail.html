@@ -1,0 +1,496 @@
+{% extends "base.html" %}
+{% block title %}Job {{ job.id }} · VOZ DEL PUEBLO{% endblock %}
+{% block content %}
+
+<div class="job-detail">
+  <a href="/queue" class="back-link">← Cola</a>
+  <h1>{{ job.title }}</h1>
+  <p class="meta">
+    {{ job.source }}
+    · <span class="badge {{ job.status }}">{{ job.status }}</span>
+    {% if job.options %}
+    · {{ (job.options.narrative_mode or "anchor_camera").replace("_"," ") }}
+    · {{ job.options.scene_count or 3 }} escenas
+    · {{ job.options.video_model or "seedance-1-pro" }}
+    {% endif %}
+  </p>
+  {% if job.error %}
+  <div class="error-box">⚠️ {{ job.error }}</div>
+  {% endif %}
+</div>
+
+<section class="pipeline-section">
+  <h2>Pipeline</h2>
+  <div class="mermaid">
+graph LR
+  A[📰 Noticia] --> B[✍️ ScriptWriter]
+  B --> C[🖼️ FLUX Imágenes]
+  B --> D[🎤 MiniMax TTS]
+  C --> E[🎬 {{ video_model_label }}]
+  E --> F{👄 Lip-sync?}
+  F -- "{{ 'sí' if lipsync else 'no' }}" --> G[🎞️ Compositor]
+  D --> G
+  G --> H[🎨 Brand Pass]
+  H --> I[📸 Portada TikTok]
+  H --> J[🔊 Audio QA]
+  J --> K[📤 Export MP4]
+
+  style A fill:#235B4E,color:#fff
+  style K fill:#9F2241,color:#fff
+  {% for node_id, color in node_colors %}
+  style {{ node_id }} fill:{{ color }}
+  {% endfor %}
+  </div>
+</section>
+
+<section class="pipeline-section">
+  <h2>Pasos</h2>
+  <table class="pipeline-table">
+    <thead>
+      <tr><th>Paso</th><th>Estado</th><th>Detalle</th></tr>
+    </thead>
+    <tbody>
+      {% for step in steps %}
+      <tr>
+        <td>{{ step.label }}</td>
+        <td><span class="badge {{ step.status }}">{{ step.status }}</span></td>
+        <td class="step-detail">{{ step.detail }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% if job.status == "done" %}
+<section class="pipeline-section">
+  <div class="video-preview-row">
+    {% if job.cover_path %}
+    <img class="video-cover" src="/cover/{{ job.id }}" alt="Portada TikTok">
+    {% endif %}
+    <video controls playsinline preload="metadata" src="/video/{{ job.id }}"></video>
+  </div>
+  <p class="download"><a href="/video/{{ job.id }}" download>Descargar mp4</a></p>
+</section>
+{% endif %}
+
+<!-- ══════════ Job-level actions ══════════ -->
+{% if job.status in ("done", "needs_review", "failed") %}
+<section class="pipeline-section job-actions-section">
+  <h2>Acciones del job</h2>
+  <div class="job-action-row">
+    <form method="post" action="/job/{{ job.id }}/recompose">
+      <button type="submit" class="btn btn-primary"
+              onclick="return confirm('¿Recomponer el video final con las escenas actuales?')">
+        🎬 Recomponer video
+      </button>
+    </form>
+    {% if job.status == "done" %}
+    <a href="/video/{{ job.id }}" download class="btn btn-secondary">⬇ Descargar mp4</a>
+    {% endif %}
+    {% if artifacts.quality_report_json %}
+    <span class="btn-label">📊 Quality report: <code>{{ artifacts.quality_report_json }}</code></span>
+    {% endif %}
+    {% if job.final_video_version and job.final_video_version > 1 %}
+    <span class="btn-label">Versión export: v{{ job.final_video_version }}</span>
+    {% endif %}
+  </div>
+  {% if quality and not quality.approved %}
+  <div class="qa-warning">⚠️ Quality gate no aprobado: {{ quality.blocking_issues | join(", ") }}</div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if scenes %}
+<section class="pipeline-section">
+  <h2>Escenas</h2>
+  <div class="scenes-cards">
+    {% for s in scenes %}
+    <div class="scene-card
+      {% if s.status == 'done' %}sc-done
+      {% elif s.status == 'failed' %}sc-failed
+      {% elif s.status == 'needs_regen' %}sc-needs-regen
+      {% elif s.locked %}sc-locked
+      {% endif %}">
+
+      <!-- Header row -->
+      <div class="sc-header">
+        <span class="sc-id">{{ s.scene_id }}</span>
+        <span class="sc-type">{{ (s.scene_type or "event").replace("_"," ") }}</span>
+        <span class="badge {{ s.status }}">{{ s.status }}</span>
+        {% if s.is_anchor_scene %}<span title="Escena ancla" class="sc-pill sc-anchor">⚓</span>{% endif %}
+        {% if s.locked %}<span class="sc-pill sc-locked-icon">🔒</span>{% endif %}
+        {% if s.approved %}<span class="sc-pill sc-approved-icon">✓</span>{% endif %}
+        {% if s.fallback_used %}<span class="sc-pill sc-fallback" title="Fallback: {{ s.fallback_used }}">↩</span>{% endif %}
+        <span class="sc-version">v{{ s.version }}</span>
+        {% if s.quality_score is not none %}
+        <span class="sc-score {% if s.quality_score >= 70 %}sc-score-good{% elif s.quality_score >= 40 %}sc-score-mid{% else %}sc-score-bad{% endif %}">
+          {{ "%.0f"|format(s.quality_score) }}
+        </span>
+        {% endif %}
+      </div>
+
+      <!-- Prompt preview -->
+      <div class="sc-prompt">{{ (s.visual_prompt or "")[:120] }}{% if (s.visual_prompt or "")|length > 120 %}…{% endif %}</div>
+
+      <!-- Duration + model -->
+      <div class="sc-meta">
+        {{ s.duration_secs_configured }}s ·
+        {{ s.video_model }}
+        {% if s.duration_secs_actual %}· real {{ "%.1f"|format(s.duration_secs_actual) }}s{% endif %}
+      </div>
+
+      <!-- Error -->
+      {% if s.error %}
+      <div class="sc-error">⚠️ {{ s.error[:120] }}</div>
+      {% endif %}
+
+      <!-- Warnings -->
+      {% if s.status == 'needs_regen' %}
+      <div class="sc-warning">⚡ Cambios pendientes de regeneración</div>
+      {% endif %}
+      {% if not s.approved and s.status == 'done' %}
+      <div class="sc-warning">◯ No aprobada</div>
+      {% endif %}
+
+      <!-- Actions -->
+      <div class="sc-actions">
+        <a href="/job/{{ job.id }}/scene/{{ s.scene_id }}" class="btn-sm btn-view">Ver detalle</a>
+
+        {% if not s.locked %}
+        <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/regenerate" style="display:inline">
+          <button type="submit" class="btn-sm btn-regen"
+                  onclick="return confirm('¿Regenerar {{ s.scene_id }}?')">Regenerar</button>
+        </form>
+        {% endif %}
+
+        {% if not s.approved %}
+        <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/approve" style="display:inline">
+          <button type="submit" class="btn-sm btn-approve">Aprobar</button>
+        </form>
+        {% endif %}
+
+        {% if s.locked %}
+        <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/unlock" style="display:inline">
+          <button type="submit" class="btn-sm btn-lock">🔓 Unlock</button>
+        </form>
+        {% else %}
+        <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/lock" style="display:inline">
+          <button type="submit" class="btn-sm btn-lock">🔒 Lock</button>
+        </form>
+        {% endif %}
+      </div>
+
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if job.overlays %}
+<section class="pipeline-section">
+  <h2>Overlays y Subtítulos</h2>
+  <div class="overlay-toolbar">
+    <form method="post" action="/job/{{ job.id }}/overlays/regenerate" style="display:inline">
+      <button type="submit" class="btn-sm btn-regen">↺ Regenerar overlays</button>
+    </form>
+    <form method="post" action="/job/{{ job.id }}/overlays/render" style="display:inline">
+      <button type="submit" class="btn-sm btn-approve">🎨 Renderizar en video</button>
+    </form>
+    {% if job.overlays_video_path %}
+    <span class="btn-label">✓ Con overlays: <a href="/video/{{ job.id }}?overlay=1" class="btn-sm btn-view" download>Descargar</a></span>
+    {% endif %}
+  </div>
+  <div class="overlay-list">
+    {% set ns = namespace(prev_scene="") %}
+    {% for ov in job.overlays[:30] %}
+      {% if ov.scene_id != ns.prev_scene %}
+      <div class="ov-scene-header">{{ ov.scene_id }}</div>
+      {% set ns.prev_scene = ov.scene_id %}
+      {% endif %}
+      <div class="ov-row ov-{{ ov.type }}">
+        <span class="ov-type">{{ ov.type }}</span>
+        <span class="ov-timing">{{ "%.2f"|format(ov.start_time) }}–{{ "%.2f"|format(ov.end_time) }}s</span>
+        <span class="ov-text">{{ ov.text }}</span>
+        <span class="ov-style badge">{{ ov.style }}</span>
+      </div>
+    {% endfor %}
+    {% if job.overlays|length > 30 %}
+    <p class="ov-more">… y {{ job.overlays|length - 30 }} más</p>
+    {% endif %}
+  </div>
+</section>
+{% elif job.status == "done" %}
+<section class="pipeline-section">
+  <h2>Overlays y Subtítulos</h2>
+  <p class="ov-empty">No hay overlays generados.
+    <form method="post" action="/job/{{ job.id }}/overlays/regenerate" style="display:inline">
+      <button type="submit" class="btn-sm btn-regen">Generar ahora</button>
+    </form>
+  </p>
+</section>
+{% endif %}
+
+{% if job.audio_mix_report or job.music_video_path %}
+<section class="pipeline-section">
+  <h2>Audio Mix (M13)</h2>
+  {% set amr = job.audio_mix_report or {} %}
+  <div class="audio-mix-grid">
+    <div class="amix-row">
+      <span class="amix-label">Música aplicada</span>
+      <span class="amix-val {% if amr.music_applied %}amix-ok{% else %}amix-skip{% endif %}">
+        {% if amr.music_applied %}✓ Sí — {{ amr.music_style }} / {{ amr.music_track | default("(desconocido)") | truncate(40) }}{% else %}No aplicada{% endif %}
+      </span>
+    </div>
+    {% if amr.music_applied %}
+    <div class="amix-row">
+      <span class="amix-label">Ducking</span>
+      <span class="amix-val">{{ amr.ducking_method | default("none") }}</span>
+    </div>
+    <div class="amix-row">
+      <span class="amix-label">Loudness target</span>
+      <span class="amix-val">{{ amr.target_loudness_lufs }} LUFS</span>
+    </div>
+    <div class="amix-row">
+      <span class="amix-label">Música vol.</span>
+      <span class="amix-val">{{ amr.music_volume_db }} dB</span>
+    </div>
+    {% endif %}
+    {% if amr.warnings %}
+    <div class="amix-row amix-warn">
+      <span class="amix-label">Avisos</span>
+      <span class="amix-val">{{ amr.warnings | join("; ") }}</span>
+    </div>
+    {% endif %}
+    {% if amr.error %}
+    <div class="amix-row amix-error">
+      <span class="amix-label">Error</span>
+      <span class="amix-val">{{ amr.error }}</span>
+    </div>
+    {% endif %}
+    {% if job.music_video_path %}
+    <div class="amix-row">
+      <span class="amix-label">Video con música</span>
+      <span class="amix-val"><a href="{{ job.music_video_path }}" class="btn-sm btn-view" download>Descargar</a></span>
+    </div>
+    {% endif %}
+  </div>
+  {% set aqr = job.quality.get("audio", {}) if job.quality else {} %}
+  {% if aqr %}
+  <details class="amix-details"><summary>Audio QA avanzado</summary>
+    <div class="amix-grid-inner">
+      <div class="amix-row"><span class="amix-label">Loudness estimado</span><span class="amix-val">{{ aqr.estimated_loudness_lufs or "—" }} LUFS</span></div>
+      <div class="amix-row"><span class="amix-label">Peak</span><span class="amix-val">{{ aqr.true_peak_db or "—" }} dBTP</span></div>
+      <div class="amix-row"><span class="amix-label">Clipping risk</span><span class="amix-val {% if aqr.clipping_risk %}amix-error{% endif %}">{{ "⚠ Sí" if aqr.clipping_risk else "No" }}</span></div>
+      {% for w in aqr.silence_warnings or [] %}<div class="amix-row amix-warn"><span class="amix-label">Aviso</span><span class="amix-val">{{ w }}</span></div>{% endfor %}
+    </div>
+  </details>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if quality %}
+<section class="pipeline-section quality-section">
+  <h2>Quality Gate</h2>
+  <div class="quality-scores">
+    <div class="q-score-card {% if quality.approved %}q-approved{% else %}q-blocked{% endif %}">
+      <div class="q-score-value">{{ "%.0f"|format(quality.overall_score or 0) }}</div>
+      <div class="q-score-label">Overall</div>
+    </div>
+  </div>
+  <div class="quality-status">
+    {% if quality.approved %}
+    <span class="badge done">Aprobado para export</span>
+    {% else %}
+    <span class="badge failed">Bloqueado</span>
+    {% endif %}
+  </div>
+  {% if quality.blocking_issues %}
+  <div class="quality-issues">
+    <strong>Problemas bloqueantes:</strong>
+    <ul>{% for issue in quality.blocking_issues %}<li>{{ issue }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if job.status == "needs_review" and job.needs_review_reason %}
+<div class="needs-review-banner">
+  <strong>Requiere revisión manual</strong> — {{ job.needs_review_reason }}
+</div>
+{% endif %}
+
+{% if applied_preset %}
+<section class="pipeline-section preset-section">
+  <h2>Preset usado</h2>
+  <div class="preset-badge-row">
+    <span class="preset-emoji-lg">{{ applied_preset.emoji }}</span>
+    <div>
+      <strong>{{ applied_preset.name }}</strong>
+      <p class="preset-desc">{{ applied_preset.description }}</p>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if checklist %}
+<section class="pipeline-section checklist-section">
+  <h2>Checklist de publicación
+    {% set overall = checklist.overall %}
+    {% if overall == "ok" %}<span class="cl-overall ok">Listo</span>
+    {% elif overall == "warn" %}<span class="cl-overall warn">Con advertencias</span>
+    {% elif overall == "fail" %}<span class="cl-overall fail">Problemas detectados</span>
+    {% else %}<span class="cl-overall skip">Pendiente</span>{% endif %}
+  </h2>
+  <div class="checklist-grid">
+    {% for item in checklist.items %}
+    <div class="cl-item cl-{{ item.status }}">
+      <span class="cl-icon">
+        {% if item.status == "ok" %}✓
+        {% elif item.status == "fail" %}✕
+        {% elif item.status == "warn" %}⚠
+        {% else %}–{% endif %}
+      </span>
+      <span class="cl-label">{{ item.label }}</span>
+      {% if item.detail %}<span class="cl-detail">{{ item.detail }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if events %}
+<section class="pipeline-section">
+  <h2>Timeline</h2>
+  <div class="events-timeline">
+    {% for ev in events %}
+    <div class="event-row event-{{ ev.type }}">
+      <span class="event-time">{{ (ev.timestamp or "")[:19].replace("T"," ") }}</span>
+      <span class="event-type badge {{ ev.type }}">{{ ev.type }}</span>
+      <span class="event-msg">{{ ev.message }}</span>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<style>
+.job-detail { margin-bottom: 20px; }
+.back-link { color: var(--primary); font-size: 14px; font-weight: 600; display: inline-block; margin-bottom: 10px; }
+.error-box { background: var(--bad-soft); color: var(--bad); border-radius: var(--r-inner); padding: 12px 16px; font-size: 14px; margin-top: 12px; }
+.pipeline-section { background: var(--surface); border-radius: var(--r-card); padding: 18px; margin-bottom: 16px; border: 1px solid var(--border); box-shadow: var(--shadow-sm); }
+.pipeline-section h2 { font-size: 15px; font-weight: 700; margin: 0 0 14px; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; }
+.pipeline-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.pipeline-table th { text-align: left; padding: 8px 10px; color: var(--ink-3); font-weight: 600; font-size: 12px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.pipeline-table td { padding: 10px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.step-detail { color: var(--ink-3); font-size: 13px; }
+.video-preview-row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.video-preview-row .video-cover { width: 100px; border-radius: var(--r-inner); }
+.video-preview-row video { flex: 1; min-width: 200px; border-radius: var(--r-inner); background: #000; }
+/* Scene cards */
+.scenes-cards { display: flex; flex-direction: column; gap: 10px; }
+.scene-card { border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: var(--bg, #F6F4EE); }
+.sc-done { border-left: 3px solid #16a34a; }
+.sc-failed { border-left: 3px solid var(--bad, #B7472F); background: var(--bad-soft, #fdf0ed); }
+.sc-needs-regen { border-left: 3px solid #d97706; background: #fffbeb; }
+.sc-locked { border-left: 3px solid #92400e; }
+.sc-header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.sc-id { font-family: monospace; font-weight: 700; font-size: 13px; }
+.sc-type { font-size: 11px; background: var(--surface-2, #f0ede4); border-radius: 4px; padding: 2px 6px; color: var(--ink-3); }
+.sc-version { font-size: 11px; color: var(--ink-3); margin-left: auto; }
+.sc-score { font-size: 12px; font-weight: 700; border-radius: 4px; padding: 2px 6px; }
+.sc-score-good { background: #d1fae5; color: #065f46; }
+.sc-score-mid { background: #fef3c7; color: #92400e; }
+.sc-score-bad { background: var(--bad-soft, #fdf0ed); color: var(--bad, #B7472F); }
+.sc-pill { font-size: 12px; }
+.sc-locked-icon { opacity: 0.6; }
+.sc-approved-icon { color: #16a34a; font-weight: 700; }
+.sc-fallback { color: var(--accent, #9F2241); }
+.sc-anchor { color: var(--primary); }
+.sc-prompt { font-size: 12px; color: var(--ink-2); line-height: 1.4; margin-bottom: 4px; word-break: break-word; }
+.sc-meta { font-size: 11px; color: var(--ink-3); margin-bottom: 6px; }
+.sc-error { font-size: 11px; color: var(--bad, #B7472F); background: var(--bad-soft, #fdf0ed); border-radius: 4px; padding: 4px 8px; margin-bottom: 6px; }
+.sc-warning { font-size: 11px; color: #92400e; background: #fef3c7; border-radius: 4px; padding: 4px 8px; margin-bottom: 6px; }
+.sc-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.btn-sm { display: inline-block; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; text-decoration: none; }
+.btn-view { background: var(--primary, #235B4E); color: #fff; }
+.btn-regen { background: #1d4ed8; color: #fff; }
+.btn-approve { background: #15803d; color: #fff; }
+.btn-lock { background: var(--surface-2, #f0ede4); color: var(--ink-2); border: 1px solid var(--border); }
+/* Job actions */
+.job-actions-section .job-action-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.btn { display: inline-block; padding: 9px 18px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; text-decoration: none; }
+.btn-primary { background: var(--primary, #235B4E); color: #fff; }
+.btn-secondary { background: var(--surface-2, #f0ede4); color: var(--ink-2); border: 1px solid var(--border); }
+.btn-label { font-size: 12px; color: var(--ink-3); }
+.btn-label code { font-size: 11px; }
+.qa-warning { margin-top: 10px; background: var(--bad-soft, #fdf0ed); color: var(--bad, #B7472F); border-radius: 6px; padding: 8px 12px; font-size: 13px; }
+/* Quality */
+.quality-scores { display: flex; gap: 12px; margin-bottom: 12px; }
+.q-score-card { text-align: center; border-radius: var(--r-inner); padding: 12px 20px; min-width: 80px; }
+.q-approved { background: #e6f4ea; color: #2d6a4f; }
+.q-blocked { background: var(--bad-soft, #fdf0ed); color: var(--bad, #B7472F); }
+.q-score-value { font-size: 28px; font-weight: 700; }
+.q-score-label { font-size: 11px; text-transform: uppercase; opacity: 0.7; }
+.quality-status { margin-bottom: 10px; }
+.quality-issues ul { margin: 6px 0 0 18px; font-size: 13px; color: var(--bad, #B7472F); }
+/* Timeline */
+.events-timeline { display: flex; flex-direction: column; gap: 6px; }
+.event-row { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
+.event-time { color: var(--ink-3); font-size: 11px; font-family: monospace; white-space: nowrap; }
+.event-type { font-size: 11px; }
+.event-msg { color: var(--ink-2); }
+/* Overlays */
+.overlay-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.overlay-list { display: flex; flex-direction: column; gap: 4px; }
+.ov-scene-header { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--ink-3); margin-top: 8px; padding: 2px 0; border-bottom: 1px solid var(--border); }
+.ov-row { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 3px 0; }
+.ov-type { font-size: 10px; font-weight: 700; border-radius: 3px; padding: 1px 5px; background: var(--surface-2, #f0ede4); color: var(--ink-3); min-width: 72px; text-align: center; }
+.ov-subtitle .ov-type { background: #dbeafe; color: #1e40af; }
+.ov-cta .ov-type { background: #fce7f3; color: #9d174d; }
+.ov-source_label .ov-type { background: #d1fae5; color: #065f46; }
+.ov-on_screen_text .ov-type { background: #fef3c7; color: #92400e; }
+.ov-timing { font-family: monospace; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.ov-text { flex: 1; color: var(--ink-2); }
+.ov-style { font-size: 10px !important; padding: 1px 4px !important; }
+.ov-more { font-size: 12px; color: var(--ink-3); margin-top: 4px; }
+.ov-empty { font-size: 13px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; }
+/* Audio Mix (M13) */
+.audio-mix-grid { display: flex; flex-direction: column; gap: 6px; }
+.amix-row { display: flex; gap: 12px; align-items: baseline; font-size: 13px; }
+.amix-label { min-width: 140px; color: var(--ink-3); font-size: 12px; font-weight: 600; }
+.amix-val { color: var(--ink-2); }
+.amix-ok { color: #16a34a; font-weight: 600; }
+.amix-skip { color: var(--ink-3); font-style: italic; }
+.amix-warn .amix-val { color: #92400e; }
+.amix-error .amix-val { color: var(--bad, #B7472F); }
+.amix-details { margin-top: 10px; font-size: 12px; }
+.amix-details summary { cursor: pointer; color: var(--ink-3); font-size: 12px; }
+.amix-grid-inner { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding-left: 8px; }
+/* Needs-review banner */
+.needs-review-banner { background: rgba(220,150,0,0.12); border: 1.5px solid rgba(220,150,0,0.35); border-radius: 10px; padding: 12px 16px; font-size: 14px; color: #7a5000; margin-bottom: 14px; }
+/* Preset section */
+.preset-section {}
+.preset-badge-row { display: flex; gap: 12px; align-items: flex-start; }
+.preset-emoji-lg { font-size: 32px; line-height: 1; flex-shrink: 0; }
+.preset-desc { font-size: 12px; color: var(--ink-3); margin: 3px 0 0; }
+/* Checklist */
+.checklist-section {}
+.cl-overall { display: inline-block; margin-left: 8px; padding: 2px 10px; border-radius: 20px; font-size: 11px; font-weight: 700; text-transform: uppercase; vertical-align: middle; }
+.cl-overall.ok { background: #d1fae5; color: #065f46; }
+.cl-overall.warn { background: #fef3c7; color: #92400e; }
+.cl-overall.fail { background: var(--bad-soft,#fdf0ed); color: var(--bad,#B7472F); }
+.cl-overall.skip { background: var(--surface-2,#f0ede4); color: var(--ink-3); }
+.checklist-grid { display: flex; flex-direction: column; gap: 3px; }
+.cl-item { display: flex; align-items: baseline; gap: 8px; font-size: 13px; padding: 4px 6px; border-radius: 6px; }
+.cl-item.cl-ok { color: var(--ink-2); }
+.cl-item.cl-warn { background: rgba(220,150,0,0.07); }
+.cl-item.cl-fail { background: rgba(183,71,47,0.07); }
+.cl-item.cl-skip { opacity: 0.5; }
+.cl-icon { font-weight: 700; width: 14px; flex-shrink: 0; font-size: 12px; }
+.cl-item.cl-ok .cl-icon { color: #16a34a; }
+.cl-item.cl-warn .cl-icon { color: #d97706; }
+.cl-item.cl-fail .cl-icon { color: var(--bad,#B7472F); }
+.cl-label { flex: 1; }
+.cl-detail { font-size: 11px; color: var(--ink-3); font-family: monospace; }
+</style>
+{% endblock %}

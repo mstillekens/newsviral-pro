@@ -18,14 +18,23 @@
       <span class="job-time">{{ j.created[:16].replace("T", " ") }}</span>
     </div>
     <h3>{{ j.title }}</h3>
-    <p class="job-source">{{ j.source }}</p>
+    <p class="job-source">{{ j.source }}
+      {% if j.options %}
+      · <span class="job-meta">{{ (j.options.narrative_mode or "anchor_camera").replace("_"," ") }} · {{ j.options.scene_count or 3 }}esc · {{ j.options.video_model or "seedance-1-pro" }}</span>
+      {% endif %}
+    </p>
     {% if j.status == "done" %}
       <p class="job-anchor">Ancla: <strong>{{ j.anchor or "?" }}</strong></p>
-      <a class="watch" href="/video/{{ j.id }}">▶ Ver video</a>
+      <div class="job-actions">
+        <a class="watch" href="/video/{{ j.id }}">▶ Ver video</a>
+        <a class="details-link" href="/job/{{ j.id }}">Ver detalles →</a>
+      </div>
     {% elif j.status == "failed" %}
       <p class="job-error">{{ j.error }}</p>
+      <a class="details-link" href="/job/{{ j.id }}">Ver detalles →</a>
     {% else %}
       <p class="job-status">{% if j.status == "running" %}Generando…{% else %}En espera…{% endif %}</p>
+      <a class="details-link" href="/job/{{ j.id }}">Ver detalles →</a>
     {% endif %}
   </li>
 {% endfor %}
@@ -51,13 +60,19 @@ async function refresh() {
 function renderJob(j) {
   const time = (j.created || '').slice(0, 16).replace('T', ' ');
   const anchor = j.anchor ? `<p class="job-anchor">Ancla: <strong>${escapeHtml(j.anchor)}</strong></p>` : '';
+  const opts = j.options || {};
+  const mode = (opts.narrative_mode || 'anchor_camera').replace(/_/g, ' ');
+  const scenes = opts.scene_count || 3;
+  const vmodel = opts.video_model || 'seedance-1-pro';
+  const meta = j.options ? ` · <span class="job-meta">${escapeHtml(mode)} · ${scenes}esc · ${escapeHtml(vmodel)}</span>` : '';
+  const detailsLink = `<a class="details-link" href="/job/${j.id}">Ver detalles →</a>`;
   let body = '';
   if (j.status === 'done') {
-    body = `${anchor}<a class="watch" href="/video/${j.id}">▶ Ver video</a>`;
+    body = `${anchor}<div class="job-actions"><a class="watch" href="/video/${j.id}">▶ Ver video</a>${detailsLink}</div>`;
   } else if (j.status === 'failed') {
-    body = `<p class="job-error">${escapeHtml(j.error || 'error')}</p>`;
+    body = `<p class="job-error">${escapeHtml(j.error || 'error')}</p>${detailsLink}`;
   } else {
-    body = `<p class="job-status">${j.status === 'running' ? 'Generando…' : 'En espera…'}</p>`;
+    body = `<p class="job-status">${j.status === 'running' ? 'Generando…' : 'En espera…'}</p>${detailsLink}`;
   }
   return `<li class="job status-${j.status}" data-id="${j.id}">
     <div class="job-head">
@@ -65,7 +80,7 @@ function renderJob(j) {
       <span class="job-time">${time}</span>
     </div>
     <h3>${escapeHtml(j.title)}</h3>
-    <p class="job-source">${escapeHtml(j.source)}</p>
+    <p class="job-source">${escapeHtml(j.source)}${meta}</p>
     ${body}
   </li>`;
 }

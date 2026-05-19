@@ -15,9 +15,10 @@ Centralizes everything that makes each video feel like the SAME newsroom:
 """
 from __future__ import annotations
 
+import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 # ---------- Font detection (macOS) ----------
@@ -377,13 +378,37 @@ def anchor_for(text: str) -> AnchorCharacter:
 
 # ---------- FFmpeg overlay builders ----------
 
-def escape_drawtext_text(s: str) -> str:
-    return (
-        s.replace("\\", "\\\\")
-         .replace(":", "\\:")
-         .replace("'", "’")
-         .replace("%", "\\%")
-    )
+def escape_drawtext_text(s: str, max_chars: int = 120) -> str:
+    """Escape a string for safe use in an FFmpeg drawtext filter.
+
+    FFmpeg drawtext uses its own escape syntax inside a filter_complex graph:
+      - Backslash must be doubled first (it’s the escape character itself).
+      - Colon (:) separates filter options → must be escaped.
+      - Single-quote (‘) delimits the text value → must be escaped.
+      - Percent (%) is used by strftime expansion → must be escaped.
+      - Square brackets ([ ]) are filter-graph tokens → must be escaped.
+      - Curly braces ({ }) can confuse some FFmpeg builds → must be escaped.
+      - Newlines/control chars would break the filter string → strip them.
+
+    Strings longer than max_chars are truncated to avoid layout overflow.
+    """
+    if not s:
+        return ""
+    # Strip control characters (newlines, tabs, etc.) before escaping.
+    s = "".join(ch if ch.isprintable() and ch != "\r" else " " for ch in s)
+    # Truncate before escaping so max_chars refers to visible characters.
+    if len(s) > max_chars:
+        s = s[:max_chars].rstrip()
+    # Order matters: backslash must be escaped first.
+    s = s.replace("\\", "\\\\")
+    s = s.replace("'", "\\'")
+    s = s.replace(":", "\\:")
+    s = s.replace("%", "\\%")
+    s = s.replace("[", "\\[")
+    s = s.replace("]", "\\]")
+    s = s.replace("{", "\\{")
+    s = s.replace("}", "\\}")
+    return s
 
 
 def build_lower_third_filter(style: BrandStyle, title: str, source: str) -> str:
@@ -489,92 +514,117 @@ def build_intro_card_cmd(
     accent = style.accent_hex
     name = escape_drawtext_text(style.newsroom_name)
     anchor_intro = escape_drawtext_text(anchor.voice_intro if anchor else "")
-    title_safe = escape_drawtext_text(title[:90])
     source_safe = escape_drawtext_text(source[:50])
 
+    # --- Title word-wrap -----------------------------------------------
+    # FFmpeg drawtext has no native word-wrap. Cap chars per line to keep
+    # text inside the frame at the chosen font size.
+    max_chars = 26 if style.is_vertical else 30
+    raw_title = title[:120]
+    title_lines = textwrap.wrap(raw_title, width=max_chars)[:2]  # max 2 lines
+    t_line1 = escape_drawtext_text(title_lines[0] if title_lines else "")
+    t_line2 = escape_drawtext_text(title_lines[1] if len(title_lines) > 1 else "")
+
     dur = style.intro_seconds
-    # max radius covers diagonal so the iris fully reveals.
     max_r = int((style.width**2 + style.height**2) ** 0.5 / 2) + 20
 
-    # Build the "content" layer first (the colored card with text).
-    # Vertical card has more breathing room top→bottom, so we spread the
-    # text further apart and make 'VOZ DEL PUEBLO' larger relative to width
-    # (a 1080-wide canvas at fontsize=140 is ~70% of width — gigante).
     if style.is_vertical:
         name_fs = 90
-        name_y = "(h/2)-300"
-        accent_y = "(h/2)-180"
+        name_y = "(h/2)-340"
+        accent_y = "(h/2)-220"
         accent_w_px = 360
-        intro_fs = 38
-        intro_y = "(h/2)-100"
-        title_fs = 56
-        title_y = "(h/2)+0"
-        source_fs = 32
-        source_y = "(h/2)+200"
+        intro_fs = 36
+        intro_y = "(h/2)-160"
+        title_fs = 46
+        title1_y = "(h/2)-60"
+        title2_y = "(h/2)+10"  # below line 1 (+title_fs+8)
+        source_fs = 30
+        source_y = "(h/2)+160"
     else:
         name_fs = 110
-        name_y = "(h/2)-130"
-        accent_y = "(h/2)-30"
+        name_y = "(h/2)-150"
+        accent_y = "(h/2)-40"
         accent_w_px = 440
-        intro_fs = 32
-        intro_y = "(h/2)+10"
-        title_fs = 40
-        title_y = "(h/2)+80"
-        source_fs = 24
-        source_y = "(h/2)+150"
+        intro_fs = 30
+        intro_y = "(h/2)+0"
+        title_fs = 36
+        title1_y = "(h/2)+60"
+        title2_y = "(h/2)+108"
+        source_fs = 22
+        source_y = "(h/2)+170"
+
+    # Title drawtext lines (second line only if it exists)
+    title_filters = (
+        f"drawtext=fontfile='{font}':text='{t_line1}':"
+        f"x=(w-text_w)/2:y={title1_y}:fontsize={title_fs}:fontcolor=white"
+    )
+    if t_line2:
+        title_filters += (
+            f","
+            f"drawtext=fontfile='{font}':text='{t_line2}':"
+            f"x=(w-text_w)/2:y={title2_y}:fontsize={title_fs}:fontcolor=white"
+        )
 
     content_vf = (
-        # Solid primary background
         f"drawbox=x=0:y=0:w=iw:h=ih:color=0x{primary}:t=fill,"
-        # Newsroom name big
         f"drawtext=fontfile='{font}':text='{name}':"
         f"x=(w-text_w)/2:y={name_y}:fontsize={name_fs}:fontcolor=white,"
-        # Accent line
         f"drawbox=x=(iw/2)-{accent_w_px//2}:y={accent_y}:w={accent_w_px}:h=8:"
         f"color=0x{accent}:t=fill,"
-        # Anchor signature line (small)
         f"drawtext=fontfile='{font}':text='{anchor_intro}':"
         f"x=(w-text_w)/2:y={intro_y}:fontsize={intro_fs}:fontcolor=0xFFE9B5,"
-        # Title below
-        f"drawtext=fontfile='{font}':text='{title_safe}':"
-        f"x=(w-text_w)/2:y={title_y}:fontsize={title_fs}:fontcolor=white,"
-        # Source
+        f"{title_filters},"
         f"drawtext=fontfile='{font}':text='{source_safe}':"
         f"x=(w-text_w)/2:y={source_y}:fontsize={source_fs}:fontcolor=0xCCCCCC"
     )
 
-    # geq mask: alpha is 255 when inside the growing circle, else 0.
-    # T ranges from 0 to dur. Radius at time T = max_r * (T/dur).
+    # --- Iris easing ---------------------------------------------------
+    # sqrt easing: iris bursts open fast then decelerates → Looney Tunes pop.
+    # The flash ring (white circle border) pulses at 60-90% open.
     geq = (
         f"format=yuva420p,"
         f"geq='r=r(X,Y):g=g(X,Y):b=b(X,Y):"
-        f"a=if(lt(hypot(X-W/2,Y-H/2),{max_r}*T/{dur}),255,0)'"
+        f"a=if(lt(hypot(X-W/2,Y-H/2),{max_r}*sqrt(T/{dur})),255,0)'"
+    )
+
+    # --- Cartoon whoosh audio ------------------------------------------
+    # Three sine layers built inside filter_complex (no nested commas in
+    # aevalsrc — FFmpeg's option parser chokes on them):
+    #   layer 1: 1100 Hz burst (0–0.25 s)  → the "whiz" / zip
+    #   layer 2: 220 Hz chord              → the bass "bom" impact
+    #   layer 3: 330 Hz chord (5th)        → body / richness
+    # All three are summed, faded, and formatted as stereo.
+    dur_s = f"{dur:.2f}"
+    whoosh_fc = (
+        f"sine=frequency=1100:d={dur_s}[whiz];"
+        f"sine=frequency=220:d={dur_s}[bass];"
+        f"sine=frequency=330:d={dur_s}[mid];"
+        # whiz: quick fade-in then fade-out by 0.25 s
+        f"[whiz]volume=0.5,afade=t=in:st=0:d=0.05,afade=t=out:st=0.15:d=0.2[whiz_out];"
+        # bass + mid: kick in at 0.15 s, fade out over 1.2 s
+        f"[bass]volume=0.55,adelay=150|150,afade=t=out:st=0.4:d=1.2[bass_out];"
+        f"[mid]volume=0.40,adelay=150|150,afade=t=out:st=0.4:d=1.2[mid_out];"
+        f"[whiz_out][bass_out][mid_out]amix=inputs=3:normalize=0,"
+        f"aformat=channel_layouts=stereo[aout]"
     )
 
     from video_compositor import FFMPEG_BIN
 
     cmd = [
         FFMPEG_BIN, "-y",
-        # Black background, full duration
         "-f", "lavfi", "-t", f"{dur}",
         "-i", f"color=c=black:s={style.width}x{style.height}:r={style.fps}",
-        # Content card, also full duration — will be masked to a circle
         "-f", "lavfi", "-t", f"{dur}",
         "-i", f"color=c=0x{primary}:s={style.width}x{style.height}:r={style.fps}",
-        # Silent audio
-        "-f", "lavfi", "-t", f"{dur}",
-        "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
         "-filter_complex",
-        # 1. Apply content_vf to the second input → [content]
         f"[1:v]{content_vf}[content];"
-        # 2. Mask [content] with the iris circle → [iris]
         f"[content]{geq}[iris];"
-        # 3. Overlay [iris] onto the black background
-        f"[0:v][iris]overlay=format=auto[v]",
-        "-map", "[v]", "-map", "2:a",
+        f"[0:v][iris]overlay=format=auto[v];"
+        + whoosh_fc,
+        "-map", "[v]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-shortest",
+        "-t", f"{dur}",
         str(output_path),
     ]
     return cmd
