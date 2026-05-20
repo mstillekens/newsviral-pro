@@ -335,14 +335,14 @@ graph LR
 {% if checklist %}
 <section class="pipeline-section checklist-section">
   <h2>Checklist de publicación
-    {% set overall = checklist.overall %}
+    {% set overall = checklist['overall'] %}
     {% if overall == "ok" %}<span class="cl-overall ok">Listo</span>
     {% elif overall == "warn" %}<span class="cl-overall warn">Con advertencias</span>
     {% elif overall == "fail" %}<span class="cl-overall fail">Problemas detectados</span>
     {% else %}<span class="cl-overall skip">Pendiente</span>{% endif %}
   </h2>
   <div class="checklist-grid">
-    {% for item in checklist.items %}
+    {% for item in checklist['items'] %}
     <div class="cl-item cl-{{ item.status }}">
       <span class="cl-icon">
         {% if item.status == "ok" %}✓

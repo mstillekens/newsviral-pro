@@ -82,6 +82,7 @@ class VideoCompositor:
                 "bg": "#000000",
             }
         )
+        self.branding = self.config   # alias used by apply_branding (narrative_mode, cover_kicker)
         self.style: BrandStyle = self.config.to_brand_style()
         self.news_title = news_title or "Noticias QR"
         self.news_source = news_source or self.style.tagline
