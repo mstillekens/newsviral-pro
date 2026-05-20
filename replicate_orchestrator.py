@@ -33,7 +33,9 @@ from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id
 
 # ── ElevenLabs constants ──────────────────────────────────────────────────────
 _ELEVENLABS_API_BASE = "https://api.elevenlabs.io/v1"
-_ELEVENLABS_MODEL_ID = "eleven_v3"
+# eleven_multilingual_v2 supports previous_request_ids for prosody chaining.
+# eleven_v3 does NOT support this feature yet (returns 400 unsupported_model).
+_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -800,14 +802,14 @@ class ReplicateOrchestrator:
         api_key: str,
         previous_request_ids: Optional[List[str]] = None,
     ) -> Tuple[str, str]:
-        """ElevenLabs eleven_v3 TTS call with prosody chaining.
+        """ElevenLabs eleven_multilingual_v2 TTS call with prosody chaining.
 
         Passes previous_request_ids so ElevenLabs uses prior scene audio as
         acoustic context — this keeps timbre, pace, and pitch consistent
         across scenes without any post-processing.
 
         Args:
-            script: Text to synthesize (up to 5000 chars for eleven_v3).
+            script: Text to synthesize (up to 5000 chars for eleven_multilingual_v2).
             index: 0-based scene index (for output filename + logging).
             voice_id: ElevenLabs voice ID (set via ELEVENLABS_VOICE_ID).
             api_key: ElevenLabs API key (set via ELEVENLABS_API_KEY).
@@ -821,7 +823,7 @@ class ReplicateOrchestrator:
         while attempt < self.config.max_retries:
             try:
                 logger.info(
-                    f"🎙 [AUD-{index+1}] ElevenLabs eleven_v3 "
+                    f"🎙 [AUD-{index+1}] ElevenLabs eleven_multilingual_v2 "
                     f"prev_ids={len(previous_request_ids or [])} "
                     f"(try {attempt+1}/{self.config.max_retries})"
                 )
