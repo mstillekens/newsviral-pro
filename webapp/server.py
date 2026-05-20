@@ -1470,24 +1470,50 @@ async def job_detail(job_id: str, request: Request, _: None = Depends(require_au
 
     is_done = status == "done"
     is_failed = status == "failed"
+    # Phase A statuses: script + image generation already completed
+    PHASE_A_DONE_STATUSES = {
+        "awaiting_visual_approval", "video_generating", "composing",
+        "audio_qa", "cover_generating", "final_qa", "done",
+    }
+    # Phase B started
+    PHASE_B_RUNNING_STATUSES = {
+        "video_generating", "composing", "audio_qa", "cover_generating", "final_qa",
+    }
+    phase_a_done = status in PHASE_A_DONE_STATUSES
+    phase_b_running = status in PHASE_B_RUNNING_STATUSES
     steps = [
         {"label": "Noticia / Brief", "status": "done", "detail": job.get("title", "")[:80]},
-        {"label": "ScriptWriter (Claude)", "status": "done" if status in ("done", "running") else "queued",
+        {"label": "ScriptWriter (Claude)",
+         "status": "done" if phase_a_done or is_done else "queued",
          "detail": f"{narrative_mode.replace('_',' ')} · {scene_count} escenas"},
-        {"label": "FLUX Imágenes", "status": "done" if is_done else ("running" if status == "running" else "queued"),
+        {"label": "FLUX Imágenes",
+         "status": "done" if phase_a_done or is_done else ("running" if status == "image_generating" else "queued"),
          "detail": f"{scene_count} prompts"},
+        {"label": "Selección visual",
+         "status": ("done" if phase_b_running or is_done else
+                    ("running" if status == "awaiting_visual_approval" else "queued")),
+         "detail": ("aprobada" if phase_b_running or is_done else
+                    ("esperando aprobación operador" if status == "awaiting_visual_approval" else "pendiente"))},
         {"label": f"Video ({video_model_labels.get(video_model, video_model)})",
-         "status": "done" if is_done else ("running" if status == "running" else "queued"),
+         "status": "done" if is_done else ("running" if status == "video_generating" else "queued"),
          "detail": f"{scene_count} clips · {'9:16' if opts.get('vertical') else '16:9'}"},
-        {"label": "MiniMax TTS", "status": "done" if is_done else ("running" if status == "running" else "queued"),
+        {"label": "MiniMax TTS",
+         "status": "done" if is_done else ("running" if status in ("video_generating", "composing") else "queued"),
          "detail": f"{scene_count} audios"},
-        {"label": "Lip-sync (Wav2Lip)", "status": "done" if (is_done and lipsync) else ("skipped" if not lipsync else "queued"),
+        {"label": "Lip-sync (Wav2Lip)",
+         "status": "done" if (is_done and lipsync) else ("skipped" if not lipsync else "queued"),
          "detail": "activado" if lipsync else "desactivado"},
-        {"label": "Compositor + Brand Pass", "status": "done" if is_done else "queued", "detail": "FFmpeg"},
-        {"label": "Portada TikTok", "status": "done" if (is_done and job.get("cover_path")) else "queued",
+        {"label": "Compositor + Brand Pass",
+         "status": "done" if is_done else ("running" if status == "composing" else "queued"),
+         "detail": "FFmpeg"},
+        {"label": "Portada TikTok",
+         "status": "done" if (is_done and job.get("cover_path")) else "queued",
          "detail": "9:16 estática" if job.get("cover_path") else "no solicitada"},
-        {"label": "Audio QA (fade global)", "status": "done" if is_done else "queued", "detail": "fade-out 500ms"},
-        {"label": "Export MP4", "status": "done" if is_done else ("failed" if is_failed else "queued"),
+        {"label": "Audio QA (fade global)",
+         "status": "done" if is_done else ("running" if status == "audio_qa" else "queued"),
+         "detail": "fade-out 500ms"},
+        {"label": "Export MP4",
+         "status": "done" if is_done else ("failed" if is_failed else "queued"),
          "detail": job.get("error", "") if is_failed else ("listo" if is_done else "pendiente")},
     ]
 
@@ -1526,6 +1552,15 @@ async def job_detail(job_id: str, request: Request, _: None = Depends(require_au
     applied_preset_id = (job.get("options", {}) or {}).get("applied_preset", "")
     applied_preset = get_preset(applied_preset_id) if applied_preset_id else None
 
+    # Visual approval counters (for awaiting_visual_approval CTA)
+    scenes_total = len(scenes_list)
+    scenes_vis_approved = sum(
+        1 for s in scenes_list
+        if s.get("visual_approval_status") == "approved"
+        or s.get("status") in ("skipped", "locked")
+    )
+    all_visually_approved = scenes_vis_approved >= scenes_total and scenes_total > 0
+
     return templates.TemplateResponse("job_detail.html", {
         "request": request,
         "job": {"id": job_id, **job},
@@ -1542,6 +1577,9 @@ async def job_detail(job_id: str, request: Request, _: None = Depends(require_au
         "audio_mix": audio_mix,
         "checklist": checklist,
         "applied_preset": applied_preset.to_dict() if applied_preset else None,
+        "scenes_vis_approved": scenes_vis_approved,
+        "scenes_total": scenes_total,
+        "all_visually_approved": all_visually_approved,
     })
 
 
