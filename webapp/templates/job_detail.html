@@ -94,8 +94,8 @@ graph LR
     <span class="btn-label">Versión export: v{{ job.final_video_version }}</span>
     {% endif %}
   </div>
-  {% if quality and not quality.approved %}
-  <div class="qa-warning">⚠️ Quality gate no aprobado: {{ quality.blocking_issues | join(", ") }}</div>
+  {% if quality and not quality.get('approved') %}
+  <div class="qa-warning">⚠️ Quality gate no aprobado: {{ quality.get('blocking_issues', []) | join(", ") }}</div>
   {% endif %}
 </section>
 {% endif %}
@@ -122,7 +122,7 @@ graph LR
         {% if s.approved %}<span class="sc-pill sc-approved-icon">✓</span>{% endif %}
         {% if s.fallback_used %}<span class="sc-pill sc-fallback" title="Fallback: {{ s.fallback_used }}">↩</span>{% endif %}
         <span class="sc-version">v{{ s.version }}</span>
-        {% if s.quality_score is not none %}
+        {% if s.quality_score is defined and s.quality_score is not none %}
         <span class="sc-score {% if s.quality_score >= 70 %}sc-score-good{% elif s.quality_score >= 40 %}sc-score-mid{% else %}sc-score-bad{% endif %}">
           {{ "%.0f"|format(s.quality_score) }}
         </span>
@@ -274,7 +274,7 @@ graph LR
     </div>
     {% endif %}
   </div>
-  {% set aqr = job.quality.get("audio", {}) if job.quality else {} %}
+  {% set aqr = job.quality['audio'] if (job.quality and 'audio' in job.quality) else {} %}
   {% if aqr %}
   <details class="amix-details"><summary>Audio QA avanzado</summary>
     <div class="amix-grid-inner">
@@ -292,22 +292,22 @@ graph LR
 <section class="pipeline-section quality-section">
   <h2>Quality Gate</h2>
   <div class="quality-scores">
-    <div class="q-score-card {% if quality.approved %}q-approved{% else %}q-blocked{% endif %}">
-      <div class="q-score-value">{{ "%.0f"|format(quality.overall_score or 0) }}</div>
+    <div class="q-score-card {% if quality.get('approved') %}q-approved{% else %}q-blocked{% endif %}">
+      <div class="q-score-value">{{ "%.0f"|format(quality.get('overall_score') or 0) }}</div>
       <div class="q-score-label">Overall</div>
     </div>
   </div>
   <div class="quality-status">
-    {% if quality.approved %}
+    {% if quality.get('approved') %}
     <span class="badge done">Aprobado para export</span>
     {% else %}
     <span class="badge failed">Bloqueado</span>
     {% endif %}
   </div>
-  {% if quality.blocking_issues %}
+  {% if quality.get('blocking_issues') %}
   <div class="quality-issues">
     <strong>Problemas bloqueantes:</strong>
-    <ul>{% for issue in quality.blocking_issues %}<li>{{ issue }}</li>{% endfor %}</ul>
+    <ul>{% for issue in quality['blocking_issues'] %}<li>{{ issue }}</li>{% endfor %}</ul>
   </div>
   {% endif %}
 </section>
