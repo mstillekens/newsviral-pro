@@ -134,7 +134,8 @@ def test_normalize_scenes_fills_defaults():
     assert s["narration"] == "hola"
     # Defaults populated.
     assert s["camera_style"] == "lockdown"
-    assert s["emotion"] == "neutral"
+    # Phase 4: emotion replaced by audio_tags (list). Legacy emotion default is gone.
+    assert s["audio_tags"] == [], "audio_tags should default to empty list"
     assert s["duration_seconds"] == 6
     assert s["on_screen_text"] == ""
 

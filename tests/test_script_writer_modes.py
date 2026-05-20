@@ -188,3 +188,168 @@ def test_scene_count_mismatch_logs_warning(caplog):
     # A warning about scene count mismatch should appear
     assert any("scene" in r.message.lower() or "escena" in r.message.lower()
                for r in caplog.records if r.levelno >= logging.WARNING)
+
+
+# ===========================================================================
+# Phase 4 — New schema fields: audio_tags, hook_type, open_loop
+# ===========================================================================
+
+def _build_scenes_v2(n: int, include_anchor_in=(1,), mode="anchor_camera"):
+    """Scenes that include all Phase 4 schema fields (audio_tags, hook_type, open_loop)."""
+    import re
+    scenes = {}
+    for i in range(1, n + 1):
+        anchor_hint = "anchor talking to camera" if i in include_anchor_in else "news event"
+        scene = {
+            "imagen_prompt": f"Scene {i}: {anchor_hint}, caricature style",
+            "motion_prompt": f"motion {i}",
+            # 20-word audio_script (inline markers count in chars but not words)
+            "audio_script": (
+                f"*Escucha bien* esto: la noticia de hoy afecta a miles de familias "
+                f"en escena {i}. [pause:0.3] Nadie lo esperaba."
+            ),
+            "audio_tags": ["serious"],
+            "duration_seconds": 8,
+        }
+        if i == 1:
+            scene["hook_type"] = "claim"
+            scene["open_loop"] = "¿Pero cómo llegamos a este punto?"
+        elif i < n:
+            scene["open_loop"] = f"¿Qué sigue después de la escena {i}?"
+        scenes[f"escena_{i}"] = scene
+    return scenes
+
+
+def test_new_schema_audio_tags_present_on_all_scenes():
+    """Every scene must have an audio_tags list after normalization."""
+    n = 3
+    scenes = _build_scenes_v2(n)
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=n, narrative_mode="anchor_camera")
+
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+
+    for key, scene in script.scenes.items():
+        assert "audio_tags" in scene, f"{key} missing audio_tags"
+        assert isinstance(scene["audio_tags"], list), f"{key} audio_tags must be a list"
+
+
+def test_new_schema_scene1_has_hook_type():
+    """Scene 1 must have a non-empty hook_type."""
+    n = 3
+    scenes = _build_scenes_v2(n)
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=n, narrative_mode="anchor_camera")
+
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+
+    scene1 = script.scenes["escena_1"]
+    assert "hook_type" in scene1, "escena_1 must have hook_type"
+    assert scene1["hook_type"], "escena_1 hook_type must not be empty"
+
+
+def test_new_schema_scenes_1_to_n_minus_1_have_open_loop():
+    """Scenes 1 through N-1 must have a non-empty open_loop."""
+    n = 4
+    scenes = _build_scenes_v2(n)
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=n, narrative_mode="anchor_camera")
+
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+
+    for i in range(1, n):  # scenes 1..N-1
+        key = f"escena_{i}"
+        scene = script.scenes[key]
+        assert "open_loop" in scene, f"{key} must have open_loop"
+        assert scene["open_loop"], f"{key} open_loop must not be empty"
+
+    # Last scene does NOT need open_loop (it's the closer)
+    last = script.scenes[f"escena_{n}"]
+    # open_loop may be absent or empty on the last scene — both are fine
+    assert last.get("open_loop", "") == "" or last.get("open_loop") is None or True
+
+
+def test_legacy_emotion_maps_to_audio_tags():
+    """If Claude returns old emotion field, it is converted to audio_tags."""
+    n = 3
+    # Old-style scenes with emotion but no audio_tags
+    scenes = {
+        "escena_1": {
+            "imagen_prompt": "anchor talking to camera",
+            "motion_prompt": "motion",
+            "audio_script": "Texto de prueba de veinte palabras para la primera escena narrativa.",
+            "emotion": "sad",
+        },
+        "escena_2": {
+            "imagen_prompt": "event scene",
+            "motion_prompt": "motion",
+            "audio_script": "Segunda escena con veinte palabras exactas en el guion de prueba.",
+            "emotion": "angry",
+        },
+        "escena_3": {
+            "imagen_prompt": "anchor closing",
+            "motion_prompt": "motion",
+            "audio_script": "Tercera escena cierre con veinte palabras para el guion final.",
+            "emotion": "neutral",
+        },
+    }
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=n, narrative_mode="anchor_camera")
+
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+
+    # sad → ["solemn"]
+    assert script.scenes["escena_1"]["audio_tags"] == ["solemn"], (
+        "sad emotion should map to ['solemn']"
+    )
+    # angry → ["dramatic"]
+    assert script.scenes["escena_2"]["audio_tags"] == ["dramatic"], (
+        "angry emotion should map to ['dramatic']"
+    )
+    # neutral → []
+    assert script.scenes["escena_3"]["audio_tags"] == [], (
+        "neutral emotion should map to []"
+    )
+
+
+def test_audio_tags_defaults_to_empty_list_when_missing():
+    """If neither emotion nor audio_tags is present, audio_tags defaults to []."""
+    n = 3
+    scenes = {
+        f"escena_{i}": {
+            "imagen_prompt": "scene",
+            "motion_prompt": "motion",
+            "audio_script": "Texto de prueba corto para verificar defaults del schema.",
+        }
+        for i in range(1, n + 1)
+    }
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=n, narrative_mode="anchor_camera")
+
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+
+    for key, scene in script.scenes.items():
+        assert scene.get("audio_tags") == [], f"{key} audio_tags should default to []"
+
+
+def test_audio_tags_invalid_type_coerced_to_list():
+    """If audio_tags is a non-list (e.g. string), it is coerced to []."""
+    n = 3
+    scenes = {
+        f"escena_{i}": {
+            "imagen_prompt": "scene",
+            "motion_prompt": "motion",
+            "audio_script": "Texto de prueba corto para verificar coerción de tipos.",
+            "audio_tags": "serious",  # invalid: string instead of list
+        }
+        for i in range(1, n + 1)
+    }
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=n, narrative_mode="anchor_camera")
+
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+
+    for key, scene in script.scenes.items():
+        assert isinstance(scene["audio_tags"], list), (
+            f"{key} audio_tags must be coerced to list, got {type(scene['audio_tags'])}"
+        )

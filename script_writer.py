@@ -60,11 +60,31 @@ PSICOLOGÍA — INTRIGA, NO DRAMA:
 ESTILO VISUAL ({style_name}):
 {style_desc}
 
+PSICOLOGÍA DE RETENCIÓN (audio_script):
+Escena 1 — HOOK (primeros 8-10 palabras deciden si se quedan):
+  Empieza con UNO de: (a) Pregunta abierta, (b) Claim contraintuitivo, (c) Cifra impactante, (d) Contraste temporal.
+  NUNCA empieces con "Esta semana en..." o contexto de relleno.
+  Termina la escena dejando open_loop: la pregunta que escena 2 responde parcialmente.
+  Incluye hook_type en el JSON: "question"|"claim"|"stat"|"contrast".
+Escenas medias — DESARROLLO:
+  Responde parcialmente el open_loop anterior, introduce el dato más fuerte.
+  Termina con nuevo open_loop para la siguiente escena.
+Escena {scene_count} — CIERRE:
+  Cierra el último open_loop con consecuencia o imagen mental fuerte.
+  Última frase: anclaje mental específico, NO call to action genérico.
+
+MARCADORES INLINE EN audio_script:
+- Encierra *palabra* la palabra clave de cada oración (máx. 1 por oración, 2-3 por escena).
+- [pause:0.4] después de cifras o claims fuertes. Máx. 1 por escena.
+
 CAMPOS POR ESCENA (obligatorios):
 - imagen_prompt: English. Escenas 1 y {scene_count}: incluye al ancla con descripción visual completa. Escenas medias: describe el evento sin el ancla. Termina SIEMPRE con: "{style_flux_suffix}".
 - motion_prompt: English. Ancla (esc. 1/{scene_count}): "anchor talking to camera, subtle natural gestures, slight forward lean, eye contact". Medias: movimiento del evento. Termina con: "{style_seedance_suffix}".
-- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Primera persona del ancla. Escena {scene_count}: TERMINA con la frase signature.
-- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
+- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Primera persona del ancla. Con *énfasis* y [pause:X] inline. Escena {scene_count}: TERMINA con la frase signature.
+- audio_tags: lista de UN tag: ["serious"]|["dramatic"]|["urgent"]|["measured"]|[]. Tono editorial de la escena.
+- duration_seconds: entero 4-8.
+- hook_type (SOLO escena 1): "question"|"claim"|"stat"|"contrast".
+- open_loop (escenas 1 a {middle_last}): string con la pregunta que la escena siguiente debe responder.
 
 DESCRIPCIÓN VISUAL DEL ANCLA (para FLUX en escenas 1 y {scene_count}):
 "{anchor_visual}"
@@ -95,11 +115,21 @@ REGLAS:
 ESTILO VISUAL ({style_name}):
 {style_desc}
 
+PSICOLOGÍA DE RETENCIÓN (audio_script):
+Escena 1 — HOOK: empieza con pregunta, cifra impactante, claim contraintuitivo o contraste temporal.
+  NUNCA contexto de relleno. Termina con open_loop.
+Escenas medias: responden parcialmente el open_loop anterior, abren uno nuevo.
+Escena {scene_count}: cierra el último open_loop. Anclaje mental fuerte al final.
+MARCADORES: *palabra* clave por oración (2-3 por escena). [pause:0.4] después de cifras. Máx. 1 por escena.
+
 CAMPOS POR ESCENA:
 - imagen_prompt: English. Describe la escena visual del evento/tema. SIN presentador. Termina con: "{style_flux_suffix}".
 - motion_prompt: English. Movimiento de la escena documental. Termina con: "{style_seedance_suffix}".
-- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Narración en off.
-- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
+- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Narración en off. Con *énfasis* y [pause:X].
+- audio_tags: ["serious"]|["dramatic"]|["urgent"]|["measured"]|[].
+- duration_seconds: entero 4-8.
+- hook_type (SOLO escena 1): "question"|"claim"|"stat"|"contrast".
+- open_loop (escenas 1 a {middle_last}): pregunta que la siguiente escena responde.
 
 SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
 
@@ -130,11 +160,20 @@ ESTILO VISUAL ({style_name}):
 DESCRIPCIÓN VISUAL DEL ANCLA:
 "{anchor_visual}"
 
+PSICOLOGÍA DE RETENCIÓN:
+Escena 1: hook fuerte (pregunta/cifra/claim/contraste) + open_loop.
+Escenas medias: responden loop anterior, abren nuevo.
+Escena {scene_count}: cierra loop + anclaje mental específico.
+MARCADORES: *énfasis* inline (2-3 por escena), [pause:0.4] en cifras fuertes (máx. 1).
+
 CAMPOS POR ESCENA:
 - imagen_prompt: English. Termina con: "{style_flux_suffix}".
 - motion_prompt: English. Termina con: "{style_seedance_suffix}".
-- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s).
-- emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
+- audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Con *énfasis* y [pause:X].
+- audio_tags: ["serious"]|["dramatic"]|["urgent"]|["measured"]|[].
+- duration_seconds: entero 4-8.
+- hook_type (SOLO escena 1): "question"|"claim"|"stat"|"contrast".
+- open_loop (escenas 1 a {middle_last}): pregunta que la siguiente escena responde.
 
 SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
 
@@ -203,12 +242,19 @@ def _build_scene_template(scene_count: int, mode: str) -> str:
                 img_hint = "<English; B-roll documentary of event; no anchor; ends with style suffix>"
                 audio_hint = "<Spanish, narración del ancla en off>"
 
+        # hook_type and open_loop only for the appropriate scenes
+        hook_line = '    "hook_type": "<question|claim|stat|contrast>",\n' if i == 1 else ""
+        open_loop_line = f'    "open_loop": "<pregunta que escena {i+1} responde>",\n' if i < scene_count else ""
+
         scenes.append(
             f'  "escena_{i}": {{\n'
             f'    "imagen_prompt": "{img_hint}",\n'
             f'    "motion_prompt": "<English; motion description; ends with style suffix>",\n'
             f'    "audio_script": "{audio_hint}",\n'
-            f'    "emotion": "<auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent>"\n'
+            f'    "audio_tags": ["<serious|dramatic|urgent|measured or empty>"],\n'
+            f'    "duration_seconds": <int 4-8>,\n'
+            + hook_line
+            + open_loop_line +
             f'  }}'
         )
     return ",\n".join(scenes)
@@ -239,11 +285,33 @@ def _build_scene_skeleton(num_scenes: int) -> str:
     return ",\n".join(parts)
 
 
+# Legacy emotion → audio_tags mapping for backward compatibility.
+# Scenes produced by ScriptWriter before the Phase 4 refactor may still have
+# an `emotion` field. _normalize_scenes maps it to audio_tags automatically.
+_EMOTION_TO_AUDIO_TAGS: Dict[str, List[str]] = {
+    "neutral":   [],
+    "auto":      [],
+    "happy":     ["upbeat"],
+    "sad":       ["solemn"],
+    "excited":   ["energetic"],
+    "angry":     ["dramatic"],
+    "fearful":   ["tense"],
+    "disgusted": ["disdainful"],
+    "surprised": ["surprised"],
+    "calm":      [],
+    "fluent":    [],
+}
+
+
 def _normalize_scenes(scenes: Dict[str, Dict[str, str]]) -> None:
     """Ensure every scene dict has all expected fields; cross-fill aliases.
 
     Mutates in-place. Consumers that look up ``scene["motion_prompt"]`` etc.
     won't KeyError even if Claude skipped a field.
+
+    New in Phase 4:
+    - audio_tags, hook_type, open_loop added with defaults.
+    - Legacy `emotion` field mapped to audio_tags if audio_tags is absent.
     """
     defaults = {
         "imagen_prompt": "",
@@ -255,7 +323,10 @@ def _normalize_scenes(scenes: Dict[str, Dict[str, str]]) -> None:
         "camera_style": "lockdown",
         "mood": "neutral",
         "transition": "hard cut",
-        "emotion": "neutral",
+        # New Phase 4 fields
+        "audio_tags": [],
+        "hook_type": "",
+        "open_loop": "",
     }
     for scene in scenes.values():
         if not isinstance(scene, dict):
@@ -272,6 +343,21 @@ def _normalize_scenes(scenes: Dict[str, Dict[str, str]]) -> None:
             scene["duration_seconds"] = int(scene.get("duration_seconds") or 6)
         except (TypeError, ValueError):
             scene["duration_seconds"] = 6
+        # Backward compat: legacy `emotion` → audio_tags
+        # If the scene has an `emotion` field but NO audio_tags (or empty audio_tags),
+        # convert emotion to audio_tags and log a warning.
+        emotion = scene.get("emotion", "")
+        if emotion and not scene.get("audio_tags"):
+            mapped = _EMOTION_TO_AUDIO_TAGS.get(str(emotion).lower(), [])
+            scene["audio_tags"] = mapped
+            if emotion not in ("neutral", "auto", "calm", "fluent"):
+                logger.warning(
+                    f"[legacy] scene has emotion={emotion!r} but no audio_tags — "
+                    f"mapped to audio_tags={mapped}. Update ScriptWriter prompt."
+                )
+        # Ensure audio_tags is always a list
+        if not isinstance(scene.get("audio_tags"), list):
+            scene["audio_tags"] = []
 
 
 def _max_tokens_for(scene_count: int) -> int:
@@ -433,6 +519,9 @@ class ScriptWriter:
                 f"Script produced {actual} scenes, expected {self.scene_count}. "
                 "Proceeding with what Claude returned."
             )
+
+        # Normalize scenes: apply defaults, coerce types, map legacy emotion → audio_tags.
+        _normalize_scenes(scenes)
 
         return Script(
             news_url=item.url,
