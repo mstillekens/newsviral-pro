@@ -43,8 +43,13 @@ if str(ROOT) not in sys.path:
 # Fixtures
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _make_jpeg_bytes(w: int = 320, h: int = 568, seed: int = 7) -> bytes:
-    """Return a synthetic JPEG image (non-trivial noise for quality checks)."""
+def _make_jpeg_bytes(w: int = 1344, h: int = 752, seed: int = 7) -> bytes:
+    """Return a synthetic JPEG image that passes all quality checks.
+
+    Defaults match standard FLUX-pro 16:9 output (1344×752).
+    Shorter side = 752px > IMAGE_MIN_RESOLUTION_PX (720px).
+    Uses per-pixel noise so blur/darkness checks pass.
+    """
     import random as _r
     rng = _r.Random(seed)
     img = Image.new("RGB", (w, h))
@@ -506,7 +511,7 @@ class TestUploadImage:
         job_id = "job_up_01"
         write(self._state(job_id))
 
-        jpeg = _make_jpeg_bytes(640, 1136)
+        jpeg = _make_jpeg_bytes()  # 1344×752 — passes all quality checks
         resp = client.post(
             f"/api/job/{job_id}/scene/escena_1/image/upload",
             files={"file": ("photo.jpg", io.BytesIO(jpeg), "image/jpeg")},
@@ -523,7 +528,7 @@ class TestUploadImage:
         job_id = "job_up_02"
         write(self._state(job_id))
 
-        jpeg = _make_jpeg_bytes(320, 568)
+        jpeg = _make_jpeg_bytes()  # 1344×752
         client.post(
             f"/api/job/{job_id}/scene/escena_1/image/upload",
             files={"file": ("img.jpg", io.BytesIO(jpeg), "image/jpeg")},

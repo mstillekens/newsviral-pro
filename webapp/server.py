@@ -58,6 +58,7 @@ from brand_style import STYLE_VARIANTS, ANCHORS, anchor_for, pick_voice_id_for
 from model_router import estimate_cost
 from scene_model import build_scenes_from_script, scenes_to_state_dict, ImageCandidate
 from webapp.validators.video_gate import can_generate_video, Blocker
+from webapp.validators.image_quality import assess_image as _assess_image_quality
 from quality_scorer import score_video, save_quality_report
 from scene_editor import (
     SceneEditorError, apply_scene_update, apply_approve, apply_lock, apply_unlock,
@@ -2540,14 +2541,32 @@ async def approve_image(
     if target.get("source") == "failed":
         raise HTTPException(422, "Cannot approve a failed candidate.")
 
-    # Quality gate for this candidate (verify image is still on disk + passes checks)
+    # Quality gate: verify image is on disk, then check quality.
+    # If cached quality_checks block the approval, re-run assess_image() with the
+    # CURRENT thresholds (handles stale checks from old threshold values).
     image_path = target.get("image_path", "")
     if image_path and not os.path.isfile(image_path):
         raise HTTPException(422, f"Image file missing from disk: {image_path!r}")
 
-    checks = target.get("quality_checks") or {}
-    if checks and not checks.get("approved_for_video", True):
-        blockers_list = checks.get("blockers", [])
+    cached_checks = target.get("quality_checks") or {}
+    cached_approved = cached_checks.get("approved_for_video", True)
+
+    fresh_checks = None
+    if not cached_approved and image_path and os.path.isfile(image_path):
+        # Cached result blocks — re-assess with current thresholds
+        try:
+            fresh_result = _assess_image_quality(image_path)
+            fresh_checks = fresh_result.to_dict()
+            logger.info(
+                f"[approve] re-assessed {image_path}: "
+                f"approved={fresh_result.approved_for_video}, blockers={fresh_result.blockers}"
+            )
+        except Exception as e:
+            logger.warning(f"[approve] re-assess failed for {image_path}: {e}")
+
+    effective_checks = fresh_checks if fresh_checks is not None else cached_checks
+    if effective_checks and not effective_checks.get("approved_for_video", True):
+        blockers_list = effective_checks.get("blockers", [])
         raise HTTPException(422, {
             "error": "Image does not pass quality gate",
             "blockers": blockers_list,
@@ -2559,10 +2578,12 @@ async def approve_image(
         for c in sc.get("image_candidates", []):
             if c.get("candidate_id") != body.candidate_id:
                 c["approved"] = False
-        # Approve the selected one
+        # Approve the selected one; if fresh checks available, persist them too
         for c in sc.get("image_candidates", []):
             if c.get("candidate_id") == body.candidate_id:
                 c["approved"] = True
+                if fresh_checks is not None:
+                    c["quality_checks"] = fresh_checks  # update stale checks
         sc["selected_image_candidate_id"] = body.candidate_id
         sc["visual_approval_status"] = "approved"
     update_state(_do_approve)
