@@ -78,12 +78,22 @@ graph LR
 <section class="pipeline-section job-actions-section">
   <h2>Acciones del job</h2>
   <div class="job-action-row">
+    {% if job.status == "failed" and not scenes %}
+    {# No scenes at all (e.g. Claude 529 at script stage) — offer full retry #}
+    <form method="post" action="/job/{{ job.id }}/retry">
+      <button type="submit" class="btn btn-primary"
+              onclick="return confirm('¿Reintentar el pipeline completo desde el inicio?')">
+        🔄 Reintentar pipeline completo
+      </button>
+    </form>
+    {% else %}
     <form method="post" action="/job/{{ job.id }}/recompose">
       <button type="submit" class="btn btn-primary"
               onclick="return confirm('¿Recomponer el video final con las escenas actuales?')">
         🎬 Recomponer video
       </button>
     </form>
+    {% endif %}
     {% if job.status == "done" %}
     <a href="/video/{{ job.id }}" download class="btn btn-secondary">⬇ Descargar mp4</a>
     {% endif %}

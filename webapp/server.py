@@ -284,7 +284,7 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 s["jobs"][job_id]["started"] = datetime.now().isoformat()
             update_state(mark_started)
 
-            # ---- Script phase ----
+            # ---- Script phase (with retry for 529 Overloaded) ----
             set_job_status(job_id, "scripting", "Generando guión con Claude")
             anchor = anchor_for(f"{item.title}\n{item.snippet}\n{item.body}")
             writer = ScriptWriter(
@@ -293,7 +293,30 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 scene_count=cfg.scene_count,
                 narrative_mode=cfg.narrative_mode,
             )
-            script = await asyncio.to_thread(writer.write, item, anchor)
+            _script_retries = 4
+            _script_delay = 15  # seconds; doubles each attempt
+            for _attempt in range(1, _script_retries + 1):
+                try:
+                    script = await asyncio.to_thread(writer.write, item, anchor)
+                    break
+                except Exception as _exc:
+                    _err_str = str(_exc)
+                    if "529" in _err_str or "overloaded" in _err_str.lower():
+                        if _attempt < _script_retries:
+                            logger.warning(
+                                f"Claude 529 Overloaded (attempt {_attempt}/{_script_retries}) — "
+                                f"reintentando en {_script_delay}s…"
+                            )
+                            set_job_status(
+                                job_id, "scripting",
+                                f"Claude sobrecargado — reintento {_attempt}/{_script_retries} en {_script_delay}s"
+                            )
+                            await asyncio.sleep(_script_delay)
+                            _script_delay = min(_script_delay * 2, 120)
+                        else:
+                            raise  # all retries exhausted
+                    else:
+                        raise  # non-overload error, fail immediately
 
             # Persist script artifact
             script_path = artifacts_dir / "script.json"
@@ -820,6 +843,10 @@ async def decide(
                 "news_url": item_data["url"],
                 "title": item_data["title"],
                 "source": item_data["source"],
+                "snippet": item_data.get("snippet", ""),
+                "body": item_data.get("body", ""),
+                "region_hits": item_data.get("region_hits", []),
+                "published_at": item_data.get("published_at", ""),
                 "video_path": None,
                 "error": None,
                 "started": None,
@@ -1444,6 +1471,45 @@ async def job_recompose(
             _append_event(j, "recompose_queued", "Recomposición encolada desde dashboard")
     update_state(_mut)
 
+    return RedirectResponse(url=f"/job/{job_id}", status_code=303)
+
+
+@app.post("/job/{job_id}/retry", response_class=RedirectResponse)
+async def job_retry(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    _: None = Depends(require_auth),
+):
+    """Re-run the full pipeline for a failed job (e.g. after Claude 529)."""
+    state = load_state()
+    job = state.get("jobs", {}).get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if job.get("status") not in ("failed", "needs_review"):
+        raise HTTPException(400, "Job is not in a failed/needs_review state")
+
+    # Rebuild item_with_opts from stored job data (same structure as original dispatch)
+    item_with_opts = {
+        "title": job.get("title", ""),
+        "url": job.get("news_url", job.get("url", "")),
+        "source": job.get("source", ""),
+        "published_at": job.get("published_at", ""),
+        "snippet": job.get("snippet", ""),
+        "body": job.get("body", ""),
+        "region_hits": job.get("region_hits", []),
+        "_options": job.get("options", {}),
+    }
+
+    def _reset(s: dict) -> None:
+        j = s["jobs"].get(job_id)
+        if j:
+            j["status"] = "queued"
+            j["error"] = ""
+            j["scenes"] = {}
+            _append_event(j, "retry_queued", "Re-intento completo encolado desde dashboard")
+    update_state(_reset)
+
+    background_tasks.add_task(run_video_pipeline, job_id, item_with_opts)
     return RedirectResponse(url=f"/job/{job_id}", status_code=303)
 
 
