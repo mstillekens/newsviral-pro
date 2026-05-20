@@ -35,7 +35,9 @@ logger = logging.getLogger(__name__)
 
 # ---------- Threshold constants (all in one place) ----------
 
-IMAGE_MIN_RESOLUTION_PX: int = 1024          # minimum shorter side in pixels
+IMAGE_MIN_RESOLUTION_PX: int = 720           # minimum shorter side in pixels
+# 720px covers standard FLUX 16:9 output (e.g. 1344×752 → short side 752 > 720)
+# 1344×752 is the default FLUX-pro landscape output; Seedance handles it fine.
 IMAGE_MIN_SIZE_KB: float = 50.0              # below this = thumbnail / placeholder
 IMAGE_MAX_UPLOAD_MB: float = 15.0            # max upload from user
 BLUR_SCORE_BLOCK: float = 100.0              # variance of FIND_EDGES; below = near-blank
