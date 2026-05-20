@@ -16,18 +16,24 @@ chain — audio is independent and finishes long before Seedance does.
 """
 import asyncio
 import logging
+import os
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import aiohttp
+import httpx
 import replicate
 
 from spend_logger import record as record_spend
 from voice_uploader import resolve_voice_reference
 from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id
+
+# ── ElevenLabs constants ──────────────────────────────────────────────────────
+_ELEVENLABS_API_BASE = "https://api.elevenlabs.io/v1"
+_ELEVENLABS_MODEL_ID = "eleven_v3"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -648,20 +654,50 @@ class ReplicateOrchestrator:
         logger.info(f"✅ Videos: {len(out) - len(failed)}/{len(motion_prompts)}")
         return out
 
-    # ----- AUDIO (MiniMax) -----
+    # ----- AUDIO (ElevenLabs primary / MiniMax fallback) -----
 
     async def generate_audio_batch(
         self,
         scripts: List[str],
         voice_params: Dict,
         emotions: Optional[List[str]] = None,
+        audio_tags_list: Optional[List[List[str]]] = None,
     ) -> Dict[str, str]:
-        """Generate audios in parallel. `emotions[i]` is the MiniMax emotion
-        for scene i+1; falls back to "auto" per scene if not provided."""
+        """Generate audios, routing to ElevenLabs or MiniMax.
+
+        TTS_PROVIDER env var controls the engine (default: "elevenlabs").
+
+        - ElevenLabs path: sequential calls with previous_request_ids chaining
+          so each scene inherits prosodic context from prior scenes.
+          Falls back to MiniMax if ELEVENLABS_API_KEY / ELEVENLABS_VOICE_ID
+          are missing or if the first call fails.
+        - MiniMax path: parallel asyncio.gather (original behavior, kept intact).
+        """
         logger.info(f"🎤 Audio batch: {len(scripts)} scripts")
+
+        tts_provider = os.environ.get("TTS_PROVIDER", "elevenlabs").lower()
+
+        if tts_provider == "elevenlabs":
+            api_key = os.environ.get("ELEVENLABS_API_KEY", "")
+            voice_id = os.environ.get("ELEVENLABS_VOICE_ID", "")
+            if not api_key or not voice_id:
+                logger.warning(
+                    "⚠️ TTS_PROVIDER=elevenlabs but ELEVENLABS_API_KEY or "
+                    "ELEVENLABS_VOICE_ID not set — falling back to MiniMax"
+                )
+                tts_provider = "minimax"
+            else:
+                return await self._generate_audio_batch_elevenlabs(
+                    scripts, api_key, voice_id,
+                    audio_tags_list=audio_tags_list,
+                )
+
+        # ── MiniMax path (original, unchanged) ─────────────────────────────
         emotions = emotions or ["auto"] * len(scripts)
         tasks = [
-            self._generate_single_audio(s, i, voice_params, emotions[i] if i < len(emotions) else "auto")
+            self._generate_single_audio(
+                s, i, voice_params, emotions[i] if i < len(emotions) else "auto"
+            )
             for i, s in enumerate(scripts)
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -675,6 +711,172 @@ class ReplicateOrchestrator:
         n_ok = sum(1 for v in out.values() if v != "SILENT")
         logger.info(f"✅ Audios: {n_ok}/{len(scripts)}")
         return out
+
+    async def _generate_audio_batch_elevenlabs(
+        self,
+        scripts: List[str],
+        api_key: str,
+        voice_id: str,
+        audio_tags_list: Optional[List[List[str]]] = None,
+    ) -> Dict[str, str]:
+        """Sequential ElevenLabs batch: each scene receives previous request IDs.
+
+        Scenes run in order (escena_1 → escena_2 → … → escena_N) so that
+        ElevenLabs can use prior audio as prosodic context, producing a
+        consistent voice across the entire video.
+
+        If the first scene fails, falls back to MiniMax for ALL scenes so
+        no video ever mixes TTS providers (mixing causes worse inconsistency
+        than a pure MiniMax run).
+        """
+        # Apply audio tags and emphasis markers BEFORE sending to ElevenLabs.
+        # narration_tags.apply_tags_to_script_batch converts:
+        #   *word* → [emphasis]word[/emphasis]
+        #   audio_tags[0] → prepended global expression tag (e.g. "[serious] ...")
+        #   [pause:X] → preserved as-is
+        try:
+            from narration_tags import apply_tags_to_script_batch
+            processed_scripts = apply_tags_to_script_batch(scripts, audio_tags_list)
+            logger.info(
+                f"🏷  Audio tags applied to {len(processed_scripts)} scripts "
+                f"(audio_tags_list={'present' if audio_tags_list else 'none'})"
+            )
+        except ImportError:
+            logger.warning("narration_tags not available — using raw scripts")
+            processed_scripts = scripts
+
+        out: Dict[str, str] = {}
+        request_ids_history: List[str] = []
+        fallback_to_minimax = False
+
+        for i, script in enumerate(processed_scripts):
+            scene_key = f"escena_{i+1}"
+            try:
+                path, request_id = await self._generate_single_audio_elevenlabs(
+                    script=script,
+                    index=i,
+                    voice_id=voice_id,
+                    api_key=api_key,
+                    previous_request_ids=request_ids_history.copy(),
+                )
+                out[scene_key] = path
+                if request_id:
+                    request_ids_history.append(request_id)
+            except Exception as e:
+                if i == 0:
+                    logger.warning(
+                        f"⚠️ ElevenLabs failed on first scene ({e}). "
+                        "Falling back to MiniMax for all scenes."
+                    )
+                    fallback_to_minimax = True
+                    break
+                else:
+                    logger.error(f"❌ Audio {i+1} ElevenLabs: {e}")
+                    out[scene_key] = "SILENT"
+
+        if fallback_to_minimax:
+            tasks = [
+                self._generate_single_audio(s, j, {}, "auto")
+                for j, s in enumerate(scripts)
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            out = {}
+            for j, r in enumerate(results):
+                if isinstance(r, Exception):
+                    logger.error(f"❌ Audio {j+1} MiniMax fallback: {r}")
+                    out[f"escena_{j+1}"] = "SILENT"
+                else:
+                    out[f"escena_{j+1}"] = r
+
+        n_ok = sum(1 for v in out.values() if v != "SILENT")
+        logger.info(f"✅ Audios: {n_ok}/{len(scripts)}")
+        return out
+
+    async def _generate_single_audio_elevenlabs(
+        self,
+        script: str,
+        index: int,
+        voice_id: str,
+        api_key: str,
+        previous_request_ids: Optional[List[str]] = None,
+    ) -> Tuple[str, str]:
+        """ElevenLabs eleven_v3 TTS call with prosody chaining.
+
+        Passes previous_request_ids so ElevenLabs uses prior scene audio as
+        acoustic context — this keeps timbre, pace, and pitch consistent
+        across scenes without any post-processing.
+
+        Args:
+            script: Text to synthesize (up to 5000 chars for eleven_v3).
+            index: 0-based scene index (for output filename + logging).
+            voice_id: ElevenLabs voice ID (set via ELEVENLABS_VOICE_ID).
+            api_key: ElevenLabs API key (set via ELEVENLABS_API_KEY).
+            previous_request_ids: Request IDs from prior scenes (max 3).
+
+        Returns:
+            (output_path, request_id) — caller appends request_id to history
+            and passes it as previous_request_ids for the next scene.
+        """
+        attempt = 0
+        while attempt < self.config.max_retries:
+            try:
+                logger.info(
+                    f"🎙 [AUD-{index+1}] ElevenLabs eleven_v3 "
+                    f"prev_ids={len(previous_request_ids or [])} "
+                    f"(try {attempt+1}/{self.config.max_retries})"
+                )
+
+                if self.config.skip_replicate:
+                    mock = self.output_dir / f"audio_{index+1}_mock.mp3"
+                    mock.touch()
+                    return str(mock), f"mock-req-id-{index+1}"
+
+                url = f"{_ELEVENLABS_API_BASE}/text-to-speech/{voice_id}"
+                headers = {
+                    "xi-api-key": api_key,
+                    "Content-Type": "application/json",
+                    "Accept": "audio/mpeg",
+                }
+                payload: Dict = {
+                    "text": script[:5000],   # eleven_v3 char limit
+                    "model_id": _ELEVENLABS_MODEL_ID,
+                    "voice_settings": {
+                        "stability": 0.5,
+                        "similarity_boost": 0.75,
+                        "style": 0.3,
+                        "use_speaker_boost": True,
+                    },
+                }
+                if previous_request_ids:
+                    payload["previous_request_ids"] = previous_request_ids[-3:]
+
+                timeout = self.config.timeout_audio_min * 60 + 30
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(url, json=payload, headers=headers)
+                    response.raise_for_status()
+
+                # ElevenLabs returns the request ID in the response header.
+                # Try both known header names defensively.
+                request_id = (
+                    response.headers.get("request-id", "")
+                    or response.headers.get("x-request-id", "")
+                )
+
+                output_path = self.output_dir / f"audio_{index+1}.mp3"
+                output_path.write_bytes(response.content)
+                logger.info(
+                    f"✅ [AUD-{index+1}] ElevenLabs → {output_path} "
+                    f"(req_id={request_id[:12] if request_id else 'N/A'})"
+                )
+                return str(output_path), request_id
+
+            except Exception as e:
+                logger.error(f"❌ [AUD-{index+1}] ElevenLabs attempt {attempt+1}: {e}")
+                attempt += 1
+                if attempt < self.config.max_retries:
+                    await asyncio.sleep(min(2 ** attempt, 60))
+                else:
+                    raise
 
     # MiniMax speech-02-hd's full emotion enum, validated empirically.
     _VALID_EMOTIONS = {

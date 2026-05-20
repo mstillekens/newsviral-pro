@@ -197,28 +197,24 @@ class VideoCompositor:
             input_args = ["-i", str(clip)]
             if audio and audio.exists():
                 input_args += ["-i", str(audio)]
-                # Build per-scene audio chain:
-                #   1. aresample 48k:          harmonize sample rate.
-                #   2. loudnorm I=-16 LUFS:    EBU R128 broadcast standard.
-                #      MiniMax varies its output level scene-to-scene; without
-                #      this, one clip plays at -22 LUFS and the next at -10
-                #      and the audience feels the volume jump. Single-pass
-                #      loudnorm is imperfect but consistent enough that the
-                #      perceptual jumps go away.
-                #   3. afade out (last 400ms): keeps MiniMax's last syllable
-                #      from ending in a hard click before silence padding.
-                #   4. adelay 300ms:           300ms breath at scene start.
-                #   5. apad:                   silence to fill clip duration.
+                # Per-scene audio chain (minimal — global processing happens later):
+                #   1. aresample 48k:      harmonize sample rate.
+                #   2. afade out (100ms):  prevent click at cut point only.
+                #                          400ms was too long and created audible
+                #                          gaps; acrossfade in the concat step
+                #                          handles the actual blend.
+                #   3. apad:               silence to fill clip duration.
                 #
-                # We do the fade BEFORE adelay so the duration math is in the
-                # original audio's timeline.
+                # loudnorm and adelay are intentionally removed here.
+                # loudnorm operates over the complete audio track post-concat
+                # (_loudnorm_two_pass) for accurate measurement. adelay added
+                # 300ms of silence that accentuated cuts between scenes.
                 audio_dur = self._get_audio_duration(str(audio))
-                fade_start = max(0.1, audio_dur - 0.4)
+                fade_start = max(0.05, audio_dur - 0.1)
                 audio_filter = (
                     "[1:a]aresample=48000,"
-                    "loudnorm=I=-16:TP=-1.5:LRA=11,"
-                    f"afade=t=out:st={fade_start:.3f}:d=0.4,"
-                    "adelay=300|300,apad[aout]"
+                    f"afade=t=out:st={fade_start:.3f}:d=0.1,"
+                    "apad[aout]"
                 )
                 audio_map = ["-map", "[aout]"]
             else:
@@ -249,30 +245,157 @@ class VideoCompositor:
                 raise
             scene_files.append(scene_file)
 
-        # 2. Concat the uniform scenes via the demuxer (stream copy = fast).
-        concat_list = self.work_dir / "concat.txt"
-        concat_list.write_text("".join(f"file '{f.resolve()}'\n" for f in scene_files))
-
-        output_video = self.work_dir / "composed_raw.mp4"
-        cmd = [
-            FFMPEG_BIN, "-y",
-            "-f", "concat", "-safe", "0",
-            "-i", str(concat_list),
-            "-c", "copy",
-            str(output_video),
-        ]
+        # 2. Concat scenes with acrossfade audio transitions.
+        #    Video streams are re-encoded through the concat filter (fast CRF=18);
+        #    audio streams are blended with acrossfade=d=0.15 between every pair
+        #    of consecutive scenes — this eliminates the hard cuts that resulted
+        #    from the old stream-copy approach.
+        crossfaded_video = self.work_dir / "composed_crossfaded.mp4"
+        logger.info(f"🔀 Concatenating {len(scene_files)} scenes with acrossfade…")
         try:
-            subprocess.run(cmd, capture_output=True, check=True, timeout=600)
-            logger.info(f"✅ Concatenated {len(scene_files)} scenes → {output_video}")
+            self._concat_with_crossfade(scene_files, str(crossfaded_video))
+            logger.info(f"✅ Crossfade concat → {crossfaded_video}")
         except subprocess.CalledProcessError as e:
-            logger.error(f"❌ Concat failed: {e.stderr.decode()[-800:]}")
+            logger.error(f"❌ Crossfade concat failed: {e.stderr.decode()[-800:]}")
             raise
 
-        # 3. Branding pass (watermark; falls back to copy if drawtext fails).
-        logger.info("🎨 Applying brand pass...")
+        # 3. Loudnorm two-pass over the complete audio track.
+        #    Pass 1 measures the true integrated LUFS of the whole mix.
+        #    Pass 2 applies linear correction with those exact measurements.
+        #    This is far more accurate than the old per-scene loudnorm, which
+        #    operated on 4-8s windows too short for a reliable EBU R128 reading.
+        output_video = self.work_dir / "composed_raw.mp4"
+        logger.info("🔊 Loudnorm two-pass on complete audio track…")
+        try:
+            self._loudnorm_two_pass(str(crossfaded_video), str(output_video))
+            logger.info(f"✅ Loudnorm two-pass → {output_video}")
+        except subprocess.CalledProcessError as e:
+            logger.warning(f"⚠️ Loudnorm two-pass failed, using crossfaded output: {e}")
+            output_video = crossfaded_video
+
+        # 4. Branding pass (watermark; falls back to copy if drawtext fails).
+        logger.info("🎨 Applying brand pass…")
         branded_video = self.work_dir / "composed_branded.mp4"
         self.apply_branding(str(output_video), str(branded_video))
         return str(branded_video)
+
+    def _concat_with_crossfade(self, scene_files: List[Path], output_path: str) -> None:
+        """Concatenate N scene mp4s with acrossfade audio transitions.
+
+        Video: re-encoded through the concat filter (same CRF/codec as scenes).
+        Audio: chain of acrossfade=d=0.15:c1=tri:c2=tri between consecutive
+               scenes, then re-encoded as AAC 192k.
+
+        For N scenes, (N-1) acrossfade operations are chained:
+            [0:a][1:a]acrossfade[ac1]; [ac1][2:a]acrossfade[ac2]; ... [aout]
+
+        Total audio duration = sum(scene_durations) - (N-1) × 0.15 s.
+        """
+        n = len(scene_files)
+        input_args: List[str] = []
+        for f in scene_files:
+            input_args += ["-i", str(f.resolve())]
+
+        # ── Video concat ─────────────────────────────────────────────────────
+        v_inputs = "".join(f"[{i}:v]" for i in range(n))
+        video_part = f"{v_inputs}concat=n={n}:v=1:a=0[vout]"
+
+        # ── Audio acrossfade chain ────────────────────────────────────────────
+        if n == 1:
+            audio_part = "[0:a]anull[aout]"
+        else:
+            parts: List[str] = []
+            prev_label = "0:a"
+            for i in range(1, n):
+                out_label = f"ac{i}" if i < n - 1 else "aout"
+                parts.append(
+                    f"[{prev_label}][{i}:a]"
+                    f"acrossfade=d=0.15:c1=tri:c2=tri"
+                    f"[{out_label}]"
+                )
+                prev_label = out_label
+            audio_part = ";".join(parts)
+
+        filter_complex = f"{video_part};{audio_part}"
+
+        cmd = [
+            FFMPEG_BIN, "-y",
+            *input_args,
+            "-filter_complex", filter_complex,
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            output_path,
+        ]
+        logger.info(
+            f"🔀 _concat_with_crossfade: {n} scenes, "
+            f"acrossfade d=0.15 × {max(0, n-1)} transitions"
+        )
+        subprocess.run(cmd, capture_output=True, check=True, timeout=1800)
+
+    def _loudnorm_two_pass(self, input_video: str, output_video: str) -> None:
+        """EBU R128 loudnorm two-pass over the full video's audio track.
+
+        Pass 1: measure true integrated LUFS, true peak, LRA, threshold, and
+                offset of the complete audio (not per-scene windows).
+        Pass 2: apply linear loudnorm with the measured values so the gain
+                correction is perfectly accurate.
+
+        Video stream is stream-copied (no re-encode).
+        """
+        # ── Pass 1: measure ──────────────────────────────────────────────────
+        result = subprocess.run(
+            [
+                FFMPEG_BIN, "-i", input_video,
+                "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json",
+                "-f", "null", "-",
+            ],
+            capture_output=True, text=True, timeout=300,
+        )
+        # FFmpeg writes the JSON to stderr.
+        stderr = result.stderr
+        json_match = re.search(r"\{[^}]+\}", stderr, re.DOTALL)
+        measured: dict = {}
+        if json_match:
+            try:
+                measured = json.loads(json_match.group(0))
+            except json.JSONDecodeError:
+                logger.warning("⚠️ loudnorm pass-1: could not parse JSON — falling back to single-pass")
+
+        # ── Pass 2: apply ────────────────────────────────────────────────────
+        if (
+            measured.get("input_i")
+            and measured.get("input_tp")
+            and measured.get("input_lra")
+            and measured.get("input_thresh")
+            and measured.get("target_offset")
+        ):
+            ln_filter = (
+                "loudnorm=I=-16:TP=-1.5:LRA=11"
+                f":measured_I={measured['input_i']}"
+                f":measured_TP={measured['input_tp']}"
+                f":measured_LRA={measured['input_lra']}"
+                f":measured_thresh={measured['input_thresh']}"
+                f":offset={measured['target_offset']}"
+                ":linear=true:print_format=summary"
+            )
+            logger.info(
+                f"🔊 loudnorm two-pass: measured {measured['input_i']} LUFS → target -16 LUFS"
+            )
+        else:
+            ln_filter = "loudnorm=I=-16:TP=-1.5:LRA=11"
+            logger.warning("⚠️ loudnorm two-pass: no measured values, using single-pass fallback")
+
+        subprocess.run(
+            [
+                FFMPEG_BIN, "-y", "-i", input_video,
+                "-af", ln_filter,
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                output_video,
+            ],
+            capture_output=True, check=True, timeout=600,
+        )
 
     def _compose_from_images(
         self,
