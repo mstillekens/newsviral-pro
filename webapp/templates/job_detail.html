@@ -502,5 +502,283 @@ graph LR
 .cl-item.cl-fail .cl-icon { color: var(--bad,#B7472F); }
 .cl-label { flex: 1; }
 .cl-detail { font-size: 11px; color: var(--ink-3); font-family: monospace; }
+
+/* ═══════════════════════════════════════════════════════
+   WIZARD STEPPER (sticky)
+   ═══════════════════════════════════════════════════════ */
+.wz-stepper {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  background: var(--surface, #fff);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0 8px;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  overflow-x: auto;
+}
+.wz-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.wz-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface-2, #f0ede4);
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.wz-step.wz-active .wz-step-num {
+  background: var(--primary, #235B4E);
+  color: #fff;
+}
+.wz-step.wz-active {
+  color: var(--primary, #235B4E);
+  border-bottom: 2px solid var(--primary, #235B4E);
+  padding-bottom: 6px;
+}
+.wz-step.wz-done {
+  opacity: 0.55;
+}
+.wz-step.wz-done .wz-step-num {
+  background: #d1fae5;
+  color: #065f46;
+}
+.wz-step.wz-done .wz-step-label {
+  text-decoration: line-through;
+}
+.wz-sep {
+  color: var(--ink-3);
+  font-size: 14px;
+  flex-shrink: 0;
+  padding: 0 2px;
+}
+
+/* ═══════════════════════════════════════════════════════
+   WIZARD PHASE PANELS
+   ═══════════════════════════════════════════════════════ */
+.wz-phase-panel {
+  background: var(--surface, #fff);
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  padding: 20px 22px;
+  margin-bottom: 16px;
+}
+.wz-phase-panel h2 {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-1, #1a1a1a);
+  margin: 0 0 6px;
+}
+.wz-phase-hint {
+  font-size: 13px;
+  color: var(--ink-3);
+  margin: 0 0 16px;
+  line-height: 1.5;
+}
+
+/* Sub-steps progress bar (Phase 1) */
+.wz-substeps {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.wz-substep {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-3);
+  padding: 6px 12px;
+  border-radius: 20px;
+  background: var(--surface-2, #f0ede4);
+}
+.wz-substep.wz-sub-done {
+  background: #d1fae5;
+  color: #065f46;
+}
+.wz-substep.wz-sub-active {
+  background: #dbeafe;
+  color: #1e40af;
+}
+.wz-substep-icon { font-size: 14px; }
+
+/* Blocked scene banner (Phase 2) */
+.wz-blocked-banner {
+  background: #fdf0ed;
+  border: 1.5px solid var(--bad, #B7472F);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+.wz-blocked-banner h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  color: var(--bad, #B7472F);
+}
+.wz-blocked-banner p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.wz-recs {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.wz-recs li { margin-bottom: 3px; }
+.wz-recs li:first-child { color: #065f46; font-weight: 600; }
+
+/* Scene cards — Phase 2 wizard variant */
+.wz-scene-blocked {
+  border: 1.5px solid var(--bad, #B7472F) !important;
+  background: #fdf0ed !important;
+}
+.wz-blocked-badge {
+  background: var(--bad, #B7472F);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 4px;
+  padding: 2px 7px;
+}
+.wz-no-video {
+  width: 100%;
+  height: 80px;
+  background: #f0ede4;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  margin-bottom: 8px;
+}
+
+/* Phase 2 footer */
+.wz-phase2-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.wz-approved-count {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.btn-export {
+  background: var(--primary, #235B4E);
+  color: #fff;
+  padding: 9px 20px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  border: none;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+  opacity: 1;
+}
+.btn-export:disabled,
+.btn-export[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* Phase 3 — export checkboxes */
+.wz-export-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0;
+}
+.wz-export-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.wz-export-opt input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+}
+
+/* Phase 4 — done card */
+.wz-done-card {
+  background: #1a3d35;
+  color: #e6f4ea;
+  border-radius: 12px;
+  padding: 22px 24px;
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.wz-done-thumb {
+  width: 90px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.wz-done-meta {
+  flex: 1;
+  min-width: 180px;
+}
+.wz-done-meta h3 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 700;
+  color: #fff;
+}
+.wz-done-meta p {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: #a7c9b4;
+}
+.wz-done-links {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.wz-done-links a {
+  background: rgba(255,255,255,0.12);
+  color: #e6f4ea;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.wz-done-links a:hover { background: rgba(255,255,255,0.22); }
+.wz-done-secondary {
+  margin-top: 14px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 </style>
 {% endblock %}
