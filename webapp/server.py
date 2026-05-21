@@ -400,6 +400,11 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
             update_state(_save_scenes)
 
             prompts = dict(script.scenes)
+            # V2 Fase 1: add continuous narration for single-call TTS
+            if hasattr(script, "continuous_narration") and script.continuous_narration:
+                prompts["continuous_narration"] = script.continuous_narration
+                prompts["scene_boundaries"] = script.scene_boundaries
+
             # Anchor portrait → anchor scenes (kept consistent across runs).
             _inject_anchor_portrait_for(prompts, anchor.id)
 
