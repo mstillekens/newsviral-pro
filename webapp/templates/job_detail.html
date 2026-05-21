@@ -7,7 +7,7 @@
   <h1>{{ job.title }}</h1>
   <p class="meta">
     {{ job.source }}
-    · <span class="badge {{ job.status }}">{{ job.status }}</span>
+    · <span class="badge {{ job.status }}">{{ human_status }}</span>
     {% if job.options %}
     · {{ (job.options.narrative_mode or "anchor_camera").replace("_"," ") }}
     · {{ job.options.scene_count or 3 }} escenas
@@ -18,6 +18,59 @@
   <div class="error-box">⚠️ {{ job.error }}</div>
   {% endif %}
 </div>
+
+<!-- ══════════ Wizard stepper ══════════ -->
+<div class="wz-stepper">
+  <div class="wz-step {% if wizard_phase == 1 %}wz-active{% elif wizard_phase > 1 %}wz-done{% endif %}">
+    <span class="wz-step-num">{% if wizard_phase > 1 %}✓{% else %}1{% endif %}</span>
+    <span class="wz-step-label">Generando ⚙️</span>
+  </div>
+  <span class="wz-sep">›</span>
+  <div class="wz-step {% if wizard_phase == 2 %}wz-active{% elif wizard_phase > 2 %}wz-done{% endif %}">
+    <span class="wz-step-num">{% if wizard_phase > 2 %}✓{% else %}2{% endif %}</span>
+    <span class="wz-step-label">Revisando escenas 🎬</span>
+  </div>
+  <span class="wz-sep">›</span>
+  <div class="wz-step {% if wizard_phase == 3 %}wz-active{% elif wizard_phase > 3 %}wz-done{% endif %}">
+    <span class="wz-step-num">{% if wizard_phase > 3 %}✓{% else %}3{% endif %}</span>
+    <span class="wz-step-label">Exportando 📤</span>
+  </div>
+  <span class="wz-sep">›</span>
+  <div class="wz-step {% if wizard_phase == 4 %}wz-active{% endif %}">
+    <span class="wz-step-num">4</span>
+    <span class="wz-step-label">Listo ✅</span>
+  </div>
+</div>
+
+<!-- ══════════ Phase 1: Generating ══════════ -->
+{% if wizard_phase == 1 %}
+<div class="wz-phase-panel">
+  <h2>⚙️ Generando contenido — no se requiere acción</h2>
+  <p class="wz-phase-hint">Esto tarda ~3–5 min. La página se actualiza automáticamente. Puedes navegar a otra parte y volver.</p>
+  <div class="wz-substeps">
+    {% set script_step = steps[1] if steps|length > 1 else {"status": "queued"} %}
+    {% set flux_step   = steps[2] if steps|length > 2 else {"status": "queued"} %}
+    {% set video_step  = steps[3] if steps|length > 3 else {"status": "queued"} %}
+    {% set tts_step    = steps[4] if steps|length > 4 else {"status": "queued"} %}
+    <div class="wz-substep {% if script_step.status == 'done' %}wz-sub-done{% elif script_step.status == 'running' %}wz-sub-active{% endif %}">
+      <span class="wz-substep-icon">{% if script_step.status == 'done' %}✓{% elif script_step.status == 'running' %}↻{% else %}○{% endif %}</span>
+      Guion
+    </div>
+    <div class="wz-substep {% if flux_step.status == 'done' %}wz-sub-done{% elif flux_step.status == 'running' %}wz-sub-active{% endif %}">
+      <span class="wz-substep-icon">{% if flux_step.status == 'done' %}✓{% elif flux_step.status == 'running' %}↻{% else %}○{% endif %}</span>
+      Imágenes
+    </div>
+    <div class="wz-substep {% if video_step.status == 'done' %}wz-sub-done{% elif video_step.status == 'running' %}wz-sub-active{% endif %}">
+      <span class="wz-substep-icon">{% if video_step.status == 'done' %}✓{% elif video_step.status == 'running' %}↻{% else %}○{% endif %}</span>
+      Video
+    </div>
+    <div class="wz-substep {% if tts_step.status == 'done' %}wz-sub-done{% elif tts_step.status == 'running' %}wz-sub-active{% endif %}">
+      <span class="wz-substep-icon">{% if tts_step.status == 'done' %}✓{% elif tts_step.status == 'running' %}↻{% else %}○{% endif %}</span>
+      Audio
+    </div>
+  </div>
+  <details style="margin-top:16px">
+    <summary style="font-size:13px;color:var(--ink-3);cursor:pointer">Ver detalles técnicos del pipeline</summary>
 
 <section class="pipeline-section">
   <h2>Pipeline</h2>
@@ -61,20 +114,81 @@ graph LR
   </table>
 </section>
 
-{% if job.status == "done" %}
-<section class="pipeline-section">
-  <div class="video-preview-row">
+  </details>
+</div><!-- end phase 1 -->
+{% endif %}
+
+<!-- ══════════ Phase 3: Exporting ══════════ -->
+{% if wizard_phase == 3 %}
+<div class="wz-phase-panel">
+  <h2>📤 Exportar video final — todas las escenas aprobadas</h2>
+  <p class="wz-phase-hint">Elige qué versiones generar y presiona "Generar exports". ~1–2 min · FFmpeg local.</p>
+  <form method="post" action="/job/{{ job.id }}/recompose">
+    <div class="wz-export-opts">
+      <label class="wz-export-opt">
+        <input type="checkbox" checked disabled> Video principal (siempre incluido)
+      </label>
+      {% if job.overlays %}
+      <label class="wz-export-opt">
+        <input type="checkbox" name="include_overlays" value="1" checked> Overlays / subtítulos
+      </label>
+      {% endif %}
+      <label class="wz-export-opt">
+        <input type="checkbox" name="include_music" value="1"> Versión con música
+      </label>
+      {% if job.cover_path or (job.options and job.options.generate_cover) %}
+      <label class="wz-export-opt">
+        <input type="checkbox" name="include_cover" value="1" checked> Portada TikTok 9:16
+      </label>
+      {% endif %}
+    </div>
+    <button type="submit" class="btn-export" onclick="return confirm('¿Generar el video final?')">🎬 Generar exports</button>
+  </form>
+</div>
+{% endif %}
+
+<!-- ══════════ Phase 4: Done ══════════ -->
+{% if wizard_phase == 4 %}
+<div class="wz-phase-panel">
+  <h2>✅ Listo para publicar</h2>
+  <p class="wz-phase-hint">Tu video está listo. Descárgalo o previsualízalo antes de publicar.</p>
+  <div class="wz-done-card">
     {% if job.cover_path %}
-    <img class="video-cover" src="/cover/{{ job.id }}" alt="Portada TikTok">
+    <img class="wz-done-thumb" src="/cover/{{ job.id }}" alt="Portada TikTok">
     {% endif %}
-    <video controls playsinline preload="metadata" src="/video/{{ job.id }}"></video>
+    <div class="wz-done-meta">
+      <h3>{{ job.title }}</h3>
+      <p>
+        {{ (job.options.narrative_mode or "anchor_camera").replace("_"," ") if job.options else "anchor_camera" }}
+        · {{ job.options.scene_count if job.options else 3 }} escenas
+        · {{ "9:16" if (job.options and job.options.vertical) else "16:9" }}
+      </p>
+      <div class="wz-done-links">
+        <a href="/video/{{ job.id }}" download>⬇ Descargar MP4</a>
+        {% if job.cover_path %}
+        <a href="/cover/{{ job.id }}" download>⬇ Portada TikTok</a>
+        {% endif %}
+        <a href="/video/{{ job.id }}" target="_blank">▶ Previsualizar</a>
+        {% if job.overlays_video_path %}
+        <a href="/video/{{ job.id }}?overlay=1" download>🎨 Con subtítulos</a>
+        {% endif %}
+        {% if job.music_video_path %}
+        <a href="{{ job.music_video_path }}" download>🎵 Con música</a>
+        {% endif %}
+      </div>
+    </div>
   </div>
-  <p class="download"><a href="/video/{{ job.id }}" download>Descargar mp4</a></p>
-</section>
+  <div class="wz-done-secondary">
+    <form method="post" action="/job/{{ job.id }}/recompose">
+      <button type="submit" class="btn btn-secondary" onclick="return confirm('¿Recomponer desde cero?')">↺ Recomponer video</button>
+    </form>
+    <a href="/queue" class="btn btn-secondary">← Volver a la Cola</a>
+  </div>
+</div>
 {% endif %}
 
 <!-- ══════════ Job-level actions ══════════ -->
-{% if job.status in ("done", "needs_review", "failed") %}
+{% if wizard_phase in (2, 3) %}
 <section class="pipeline-section job-actions-section">
   <h2>Acciones del job</h2>
   <div class="job-action-row">
@@ -110,90 +224,156 @@ graph LR
 </section>
 {% endif %}
 
-{% if scenes %}
-<section class="pipeline-section">
-  <h2>Escenas</h2>
+<!-- ══════════ Phase 2: Reviewing scenes ══════════ -->
+{% if wizard_phase == 2 and scenes %}
+<div class="wz-phase-panel">
+  <h2>🎬 Revisa cada escena — aprueba las que quieres conservar</h2>
+  <p class="wz-phase-hint">Aprueba cada escena antes de exportar. Si hay errores, regenera o cambia el estilo.</p>
+
+  {% set blocked_scenes = scenes | selectattr("status", "equalto", "failed") | list %}
+  {% if blocked_scenes %}
+  <div class="wz-blocked-banner">
+    <h3>🛑 Pipeline detenido · {{ blocked_scenes | length }} escena(s) requieren tu atención</h3>
+    {% set bs = blocked_scenes[0] %}
+    {% set err = bs.error or "" %}
+    {% if "rejected" in err or "prediction failed" in err.lower() %}
+    <p>Seedance rechazó la solicitud de video.</p>
+    <ol class="wz-recs">
+      <li>Regenerar con imagen diferente (prompt más neutro)</li>
+      <li>Cambiar estilo visual e intentar de nuevo</li>
+      <li>Editar el prompt manualmente desde "Ver detalle"</li>
+    </ol>
+    {% elif "expired" in err or "404" in err %}
+    <p>La imagen generada expiró antes de que Seedance la descargara.</p>
+    <ol class="wz-recs">
+      <li>Regenerar — se creará nueva imagen y nuevo video automáticamente</li>
+      <li>Editar el prompt y regenerar</li>
+    </ol>
+    {% elif "flux" in err.lower() %}
+    <p>No se pudo generar la imagen para esta escena.</p>
+    <ol class="wz-recs">
+      <li>Cambiar estilo visual o editar el prompt manualmente</li>
+      <li>Regenerar con el mismo prompt</li>
+    </ol>
+    {% elif "tts" in err.lower() or "minimax" in err.lower() or "elevenlabs" in err.lower() %}
+    <p>No se generó el audio para esta escena.</p>
+    <ol class="wz-recs">
+      <li>Regenerar solo el audio desde "Ver detalle"</li>
+      <li>Regenerar la escena completa</li>
+    </ol>
+    {% else %}
+    <p>Error en la generación{% if err %}: {{ err[:100] }}{% endif %}</p>
+    <ol class="wz-recs">
+      <li>Regenerar la escena completa</li>
+      <li>Ver detalle para más información</li>
+    </ol>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="scenes-cards">
     {% for s in scenes %}
-    <div class="scene-card
-      {% if s.status == 'done' %}sc-done
-      {% elif s.status == 'failed' %}sc-failed
-      {% elif s.status == 'needs_regen' %}sc-needs-regen
-      {% elif s.locked %}sc-locked
-      {% endif %}">
+    {% set _is_blocked = s.status == "failed" or (s.status == "done" and not s.clip_path and not s.video_url) %}
+    {% set _scene_idx = s.scene_index if s.scene_index is defined else loop.index0 %}
+    {% set _scene_human_names = ["Apertura", "Evento", "Cierre", "Cierre", "Cierre", "Cierre", "Cierre", "Cierre"] %}
+    {% set _type_map = {"anchor_camera": "Ancla", "event": "B-Roll", "voiceover": "Voz en off"} %}
+    <div class="scene-card {% if _is_blocked %}wz-scene-blocked sc-failed{% elif s.status == 'done' %}sc-done{% elif s.status == 'needs_regen' %}sc-needs-regen{% elif s.locked %}sc-locked{% endif %}">
 
-      <!-- Header row -->
       <div class="sc-header">
-        <span class="sc-id">{{ s.scene_id }}</span>
-        <span class="sc-type">{{ (s.scene_type or "event").replace("_"," ") }}</span>
-        <span class="badge {{ s.status }}">{{ s.status }}</span>
-        {% if s.is_anchor_scene %}<span title="Escena ancla" class="sc-pill sc-anchor">⚓</span>{% endif %}
-        {% if s.locked %}<span class="sc-pill sc-locked-icon">🔒</span>{% endif %}
-        {% if s.approved %}<span class="sc-pill sc-approved-icon">✓</span>{% endif %}
-        {% if s.fallback_used %}<span class="sc-pill sc-fallback" title="Fallback: {{ s.fallback_used }}">↩</span>{% endif %}
-        <span class="sc-version">v{{ s.version }}</span>
-        {% if s.quality_score is defined and s.quality_score is not none %}
-        <span class="sc-score {% if s.quality_score >= 70 %}sc-score-good{% elif s.quality_score >= 40 %}sc-score-mid{% else %}sc-score-bad{% endif %}">
-          {{ "%.0f"|format(s.quality_score) }}
-        </span>
+        <span class="sc-id">Escena {{ _scene_idx + 1 }} · {{ _scene_human_names[_scene_idx] if _scene_idx < _scene_human_names|length else "Escena" }}</span>
+        <span class="sc-type">{{ _type_map.get(s.scene_type, s.scene_type or "Evento") }}</span>
+        {% if _is_blocked %}
+        <span class="wz-blocked-badge">🛑 Bloqueada</span>
+        {% else %}
+        <span class="badge {{ s.status }}">{% if s.status == "done" %}Listo{% elif s.status == "needs_regen" %}⚡ Cambios sin regenerar{% else %}{{ s.status }}{% endif %}</span>
         {% endif %}
+        {% if s.locked %}<span class="sc-pill sc-locked-icon" title="Escena bloqueada contra regeneración accidental">🔒</span>{% endif %}
+        {% if s.approved %}<span class="sc-pill sc-approved-icon" title="Escena aprobada para export">✓</span>{% endif %}
+        {% if s.quality_score is defined and s.quality_score is not none %}
+        <span class="sc-score {% if s.quality_score >= 70 %}sc-score-good{% elif s.quality_score >= 40 %}sc-score-mid{% else %}sc-score-bad{% endif %}">{{ "%.0f"|format(s.quality_score) }}</span>
+        {% endif %}
+        <span class="sc-version" style="margin-left:auto">v{{ s.version }}</span>
       </div>
 
-      <!-- Prompt preview -->
-      <div class="sc-prompt">{{ (s.visual_prompt or "")[:120] }}{% if (s.visual_prompt or "")|length > 120 %}…{% endif %}</div>
+      {% if _is_blocked %}
+      <div class="wz-no-video">SIN VIDEO</div>
+      {% endif %}
 
-      <!-- Duration + model -->
+      {% set _preview = (s.narration_text or s.script_segment or s.visual_prompt or "") %}
+      {% if _preview %}
+      <div class="sc-prompt">{{ _preview[:120] }}{% if _preview|length > 120 %}…{% endif %}</div>
+      {% endif %}
+
       <div class="sc-meta">
-        {{ s.duration_secs_configured }}s ·
-        {{ s.video_model }}
-        {% if s.duration_secs_actual %}· real {{ "%.1f"|format(s.duration_secs_actual) }}s{% endif %}
+        {{ s.duration_secs_configured }}s
+        {% if s.video_model %} · {{ s.video_model }}{% endif %}
+        {% if s.duration_secs_actual %} · real {{ "%.1f"|format(s.duration_secs_actual) }}s{% endif %}
       </div>
 
-      <!-- Error -->
       {% if s.error %}
       <div class="sc-error">⚠️ {{ s.error[:120] }}</div>
       {% endif %}
 
-      <!-- Warnings -->
-      {% if s.status == 'needs_regen' %}
-      <div class="sc-warning">⚡ Cambios pendientes de regeneración</div>
-      {% endif %}
-      {% if not s.approved and s.status == 'done' %}
-      <div class="sc-warning">◯ No aprobada</div>
-      {% endif %}
-
-      <!-- Actions -->
       <div class="sc-actions">
-        <a href="/job/{{ job.id }}/scene/{{ s.scene_id }}" class="btn-sm btn-view">Ver detalle</a>
-
+        <a href="/job/{{ job.id }}/scene/{{ s.scene_id }}" class="btn-sm btn-view">▶ Ver detalle</a>
         {% if not s.locked %}
         <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/regenerate" style="display:inline">
-          <button type="submit" class="btn-sm btn-regen"
-                  onclick="return confirm('¿Regenerar {{ s.scene_id }}?')">Regenerar</button>
+          <button type="submit" class="btn-sm btn-regen" onclick="return confirm('¿Regenerar esta escena?')">↺ Regenerar</button>
         </form>
         {% endif %}
-
-        {% if not s.approved %}
+        {% if not s.approved and not _is_blocked and (s.clip_path or s.video_url) %}
         <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/approve" style="display:inline">
-          <button type="submit" class="btn-sm btn-approve">Aprobar</button>
+          <button type="submit" class="btn-sm btn-approve" title="Marca esta escena como lista para el export final.">✓ Aprobar</button>
         </form>
         {% endif %}
-
         {% if s.locked %}
         <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/unlock" style="display:inline">
           <button type="submit" class="btn-sm btn-lock">🔓 Unlock</button>
         </form>
         {% else %}
         <form method="post" action="/job/{{ job.id }}/scene/{{ s.scene_id }}/lock" style="display:inline">
-          <button type="submit" class="btn-sm btn-lock">🔒 Lock</button>
+          <button type="submit" class="btn-sm btn-lock" title="Evita regeneración accidental. Útil cuando ya aprobaste esta escena.">🔒 Lock</button>
         </form>
         {% endif %}
       </div>
-
     </div>
     {% endfor %}
   </div>
-</section>
+
+  {% set approved_count = scenes | selectattr("approved") | list | length %}
+  {% set total_count = scenes | length %}
+  {% set has_blocked_any = scenes | selectattr("status","equalto","failed") | list | length > 0 %}
+  <div class="wz-phase2-footer">
+    <span class="wz-approved-count">{{ approved_count }} de {{ total_count }} escenas aprobadas</span>
+    {% if approved_count == total_count and not has_blocked_any %}
+    <form method="post" action="/job/{{ job.id }}/recompose">
+      <button type="submit" class="btn-export">🎬 Exportar video →</button>
+    </form>
+    {% else %}
+    <button class="btn-export" aria-disabled="true" disabled title="Aprueba todas las escenas sin errores para habilitar el export">
+      🎬 Exportar video → ({{ total_count - approved_count }} pendientes)
+    </button>
+    {% endif %}
+  </div>
+</div><!-- end phase 2 -->
+
+{% elif scenes and wizard_phase in (3, 4) %}
+<details class="pipeline-section">
+  <summary style="cursor:pointer;font-size:14px;font-weight:600;color:var(--ink-3)">Ver escenas ({{ scenes|length }})</summary>
+  <div class="scenes-cards" style="margin-top:12px">
+    {% for s in scenes %}
+    {% set _scene_idx = s.scene_index if s.scene_index is defined else loop.index0 %}
+    {% set _scene_human_names = ["Apertura", "Evento", "Cierre", "Cierre", "Cierre", "Cierre"] %}
+    <div class="scene-card {% if s.status == 'done' %}sc-done{% elif s.status == 'failed' %}sc-failed{% endif %}">
+      <div class="sc-header">
+        <span class="sc-id">Escena {{ _scene_idx + 1 }} · {{ _scene_human_names[_scene_idx] if _scene_idx < _scene_human_names|length else "Escena" }}</span>
+        {% if s.approved %}<span class="sc-pill sc-approved-icon">✓</span>{% endif %}
+        <span class="sc-version" style="margin-left:auto">v{{ s.version }}</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</details>
 {% endif %}
 
 {% if job.overlays %}
@@ -204,7 +384,7 @@ graph LR
       <button type="submit" class="btn-sm btn-regen">↺ Regenerar overlays</button>
     </form>
     <form method="post" action="/job/{{ job.id }}/overlays/render" style="display:inline">
-      <button type="submit" class="btn-sm btn-approve">🎨 Renderizar en video</button>
+      <button type="submit" class="btn-sm btn-approve" title="Genera una versión del MP4 con texto visible quemado en el video">🎨 Quemar subtítulos en el video</button>
     </form>
     {% if job.overlays_video_path %}
     <span class="btn-label">✓ Con overlays: <a href="/video/{{ job.id }}?overlay=1" class="btn-sm btn-view" download>Descargar</a></span>
@@ -323,9 +503,9 @@ graph LR
 </section>
 {% endif %}
 
-{% if job.status == "needs_review" and job.needs_review_reason %}
+{% if wizard_phase == 2 and job.needs_review_reason %}
 <div class="needs-review-banner">
-  <strong>Requiere revisión manual</strong> — {{ job.needs_review_reason }}
+  <strong>Revisión pendiente</strong> — {{ job.needs_review_reason }}
 </div>
 {% endif %}
 
