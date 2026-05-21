@@ -1,0 +1,20 @@
+{
+  "default_provider": "elevenlabs",
+  "elevenlabs": {
+    "model_id": "eleven_multilingual_v2",
+    "voice_id": "80lPKtzJMPh1vjYMUgwe",
+    "output_format": "mp3_44100_192",
+    "voice_settings": {
+      "stability": 0.65,
+      "similarity_boost": 0.80,
+      "style": 0.20,
+      "use_speaker_boost": true
+    }
+  },
+  "alignment": {
+    "tool": "whisper-timestamped",
+    "model_size": "small",
+    "language": "es",
+    "confidence_threshold": 0.60
+  }
+}
