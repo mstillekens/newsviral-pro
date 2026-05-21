@@ -71,6 +71,59 @@ from music_registry import is_test_asset, has_real_tracks, list_tracks as list_m
 from publication_checklist import build_publication_checklist
 
 
+# ── Wizard UX helpers ──────────────────────────────────────────────────────
+
+def get_wizard_phase(job: dict) -> int:
+    """Return the active wizard phase (1-4) for the given job dict.
+
+    Phase 1 — Generating  (queued / video_generating)
+    Phase 2 — Reviewing   (needs_review / needs_attention with unapproved scenes)
+    Phase 3 — Exporting   (all scenes approved, no blocked, not yet done)
+    Phase 4 — Done        (status == done)
+    """
+    status = job.get("status", "")
+    scenes = job.get("scenes") or {}
+
+    if status in ("queued", "video_generating"):
+        return 1
+
+    if status == "done":
+        return 4
+
+    if scenes:
+        has_blocked = any(
+            s.get("status") == "failed"
+            or (
+                s.get("status") == "done"
+                and not s.get("video_url")
+                and not s.get("clip_path")
+            )
+            for s in scenes.values()
+        )
+        all_approved = all(s.get("approved") for s in scenes.values())
+        if all_approved and not has_blocked:
+            return 3
+        return 2
+
+    return 2  # default: reviewing
+
+
+_HUMAN_STATUS: dict[str, str] = {
+    "queued": "En cola",
+    "video_generating": "Generando…",
+    "needs_review": "Revisión pendiente",
+    "needs_attention": "Atención requerida",
+    "done": "Listo",
+    "failed": "Falló · requiere atención",
+    "running": "Ejecutando…",
+}
+
+
+def human_status_label(status: str) -> str:
+    """Return a human-readable label for a job/scene status string."""
+    return _HUMAN_STATUS.get(status, status)
+
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -1030,6 +1083,8 @@ async def job_detail(job_id: str, request: Request, _: None = Depends(require_au
         "audio_mix": audio_mix,
         "checklist": checklist,
         "applied_preset": applied_preset.to_dict() if applied_preset else None,
+        "wizard_phase": get_wizard_phase({"status": status, "scenes": scenes_raw}),
+        "human_status": human_status_label(status),
     })
 
 
