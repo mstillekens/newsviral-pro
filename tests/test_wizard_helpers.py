@@ -103,3 +103,86 @@ def test_human_status_queued():
 def test_human_status_unknown_passthrough():
     _, human_status_label = _import()
     assert human_status_label("some_weird_status") == "some_weird_status"
+
+
+# ── Integration: template renders without error ──────────────────────────
+
+class _MockState:
+    dev_mode = False
+
+
+class _MockApp:
+    state = _MockState()
+
+
+class _MockUrl:
+    def __init__(self, path):
+        self.path = path
+
+
+class _MockRequest:
+    def __init__(self, job_id):
+        self.url = _MockUrl(f"/job/{job_id}")
+        self.app = _MockApp()
+
+
+def _make_template_ctx(job, steps_status="queued"):
+    from webapp.server import get_wizard_phase, human_status_label
+    steps = [{"label": l, "status": steps_status, "detail": ""} for l in
+             ["Noticia", "Script", "FLUX", "Video", "TTS", "Lipsync", "Compositor", "Portada", "Audio QA", "Export"]]
+    return {
+        "request": _MockRequest(job.get("id", "test")),
+        "job": job,
+        "steps": steps,
+        "narrative_mode": "anchor_camera",
+        "scene_count": 3,
+        "video_model_label": "Seedance 1 Pro",
+        "lipsync": False,
+        "node_colors": [],
+        "scenes": [],
+        "events": [],
+        "quality": {},
+        "artifacts": {},
+        "audio_mix": {},
+        "checklist": None,
+        "applied_preset": None,
+        "wizard_phase": get_wizard_phase(job),
+        "human_status": human_status_label(job.get("status", "queued")),
+    }
+
+
+def _get_env():
+    from jinja2 import Environment, FileSystemLoader
+    import os
+    templates_dir = os.path.join(os.path.dirname(__file__), "..", "webapp", "templates")
+    return Environment(loader=FileSystemLoader(templates_dir))
+
+
+def test_template_renders_phase1():
+    """Phase 1: queued job — stepper and Generando panel present."""
+    env = _get_env()
+    tmpl = env.get_template("job_detail.html")
+    job = {"id": "t1", "title": "Test noticia", "status": "queued",
+           "source": "test", "scenes": {}, "options": {}, "error": None,
+           "cover_path": None, "overlays": None, "overlays_video_path": None,
+           "music_video_path": None, "needs_review_reason": None,
+           "audio_mix_report": None, "quality": {}, "run_artifacts": {},
+           "final_video_version": 1, "publication_checklist": None}
+    html = tmpl.render(**_make_template_ctx(job))
+    assert "Generando contenido" in html
+    assert "wz-stepper" in html
+
+
+def test_template_renders_phase4():
+    """Phase 4: done job — wz-done-card and Listo para publicar present."""
+    env = _get_env()
+    tmpl = env.get_template("job_detail.html")
+    job = {"id": "t4", "title": "Noticia lista", "status": "done",
+           "source": "test", "scenes": {}, "options": {"narrative_mode": "anchor_camera", "scene_count": 3},
+           "error": None, "cover_path": None, "overlays": None,
+           "overlays_video_path": None, "music_video_path": None,
+           "needs_review_reason": None, "audio_mix_report": None, "quality": {},
+           "run_artifacts": {}, "final_video_version": 1, "publication_checklist": None}
+    html = tmpl.render(**_make_template_ctx(job, steps_status="done"))
+    assert "wz-done-card" in html
+    assert "Listo para publicar" in html
