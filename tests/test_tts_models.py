@@ -95,7 +95,9 @@ def test_load_voice_config_invalid_json(tmp_path):
         load_voice_config(str(bad))
 
 
-def test_load_voice_config_empty_voice_id_raises(tmp_path):
+def test_load_voice_config_empty_voice_id_raises(tmp_path, monkeypatch):
+    monkeypatch.delenv("ELEVENLABS_VOICE_ID", raising=False)
+    monkeypatch.delenv("ELEVENLABS_MODEL_ID", raising=False)
     cfg = {"elevenlabs": {"model_id": "eleven_multilingual_v2", "voice_id": "",
                           "output_format": "mp3_44100_192",
                           "voice_settings": {"stability": 0.65, "similarity_boost": 0.80,
