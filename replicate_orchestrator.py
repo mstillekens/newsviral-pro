@@ -30,6 +30,7 @@ import replicate
 from spend_logger import record as record_spend
 from voice_uploader import resolve_voice_reference
 from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id
+from tts import generate_audio_v2
 
 # ── ElevenLabs constants ──────────────────────────────────────────────────────
 _ELEVENLABS_API_BASE = "https://api.elevenlabs.io/v1"
@@ -664,55 +665,32 @@ class ReplicateOrchestrator:
         voice_params: Dict,
         emotions: Optional[List[str]] = None,
         audio_tags_list: Optional[List[List[str]]] = None,
+        continuous_narration: str = "",
+        scene_boundaries: Optional[List[str]] = None,
     ) -> Dict[str, str]:
-        """Generate audios, routing to ElevenLabs or MiniMax.
+        """Generate audios — V2: 1 ElevenLabs call + alignment, or N MiniMax calls.
 
-        TTS_PROVIDER env var controls the engine (default: "elevenlabs").
+        ElevenLabs path (TTS_PROVIDER=elevenlabs, ELEVENLABS_API_KEY set):
+            - Calls generate_audio_v2 with full continuous_narration
+            - 1 HTTP call → forced alignment → split per scene
+            - tts_call_count in state.json = 1
 
-        - ElevenLabs path: sequential calls with previous_request_ids chaining
-          so each scene inherits prosodic context from prior scenes.
-          Falls back to MiniMax if ELEVENLABS_API_KEY / ELEVENLABS_VOICE_ID
-          are missing or if the first call fails.
-        - MiniMax path: parallel asyncio.gather (original behavior, kept intact).
+        MiniMax path (fallback):
+            - N parallel calls (legacy behavior via generate_audio_v2 MiniMax path)
         """
         logger.info(f"🎤 Audio batch: {len(scripts)} scripts")
 
-        tts_provider = os.environ.get("TTS_PROVIDER", "elevenlabs").lower()
+        effective_narration = continuous_narration or " ".join(scripts)
+        effective_boundaries = scene_boundaries if scene_boundaries is not None else scripts
 
-        if tts_provider == "elevenlabs":
-            api_key = os.environ.get("ELEVENLABS_API_KEY", "")
-            voice_id = os.environ.get("ELEVENLABS_VOICE_ID", "")
-            if not api_key or not voice_id:
-                logger.warning(
-                    "⚠️ TTS_PROVIDER=elevenlabs but ELEVENLABS_API_KEY or "
-                    "ELEVENLABS_VOICE_ID not set — falling back to MiniMax"
-                )
-                tts_provider = "minimax"
-            else:
-                return await self._generate_audio_batch_elevenlabs(
-                    scripts, api_key, voice_id,
-                    audio_tags_list=audio_tags_list,
-                )
-
-        # ── MiniMax path (original, unchanged) ─────────────────────────────
-        emotions = emotions or ["auto"] * len(scripts)
-        tasks = [
-            self._generate_single_audio(
-                s, i, voice_params, emotions[i] if i < len(emotions) else "auto"
-            )
-            for i, s in enumerate(scripts)
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        out: Dict[str, str] = {}
-        for i, r in enumerate(results):
-            if isinstance(r, Exception):
-                logger.error(f"❌ Audio {i+1}: {r}")
-                out[f"escena_{i+1}"] = "SILENT"   # sentinel → compositor uses silence
-            else:
-                out[f"escena_{i+1}"] = r
-        n_ok = sum(1 for v in out.values() if v != "SILENT")
-        logger.info(f"✅ Audios: {n_ok}/{len(scripts)}")
-        return out
+        return await generate_audio_v2(
+            continuous_narration=effective_narration,
+            scene_boundaries=effective_boundaries,
+            audio_scripts=scripts,
+            output_dir=self.output_dir,
+            voice_params=voice_params,
+            emotions=emotions,
+        )
 
     async def _generate_audio_batch_elevenlabs(
         self,
@@ -1093,9 +1071,18 @@ class ReplicateOrchestrator:
         if not image_prompts or not audio_scripts:
             raise ValueError("Invalid prompts format: missing imagen_prompt/audio_script")
 
+        continuous_narration = prompts.get("continuous_narration", "") or " ".join(audio_scripts)
+        scene_boundaries_from_prompts = prompts.get("scene_boundaries") or audio_scripts
+
         start = datetime.now()
         audios_task = asyncio.create_task(
-            self.generate_audio_batch(audio_scripts, voice_params, emotions)
+            self.generate_audio_batch(
+                scripts=audio_scripts,
+                voice_params=voice_params,
+                emotions=emotions,
+                continuous_narration=continuous_narration,
+                scene_boundaries=scene_boundaries_from_prompts,
+            )
         )
 
         # Cover generation runs in parallel with everything else (no dependencies).

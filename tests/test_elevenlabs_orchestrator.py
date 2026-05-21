@@ -1,11 +1,11 @@
-"""Tests for ElevenLabs TTS integration in ReplicateOrchestrator.
+"""Tests for TTS integration in ReplicateOrchestrator (V2 — generate_audio_v2).
 
 Covers:
-- previous_request_ids chaining between scenes
-- Fallback to MiniMax when first ElevenLabs call fails
-- TTS_PROVIDER=minimax skips ElevenLabs completely
-- Missing credentials fall back to MiniMax
-- skip_replicate mock mode
+- generate_audio_v2 is called with correct arguments
+- continuous_narration fallback when not provided
+- scene_boundaries fallback when not provided
+- emotions and voice_params are forwarded
+- output_dir is forwarded from orchestrator
 """
 import asyncio
 import os
@@ -31,241 +31,181 @@ def _make_orchestrator(skip_replicate: bool = True) -> ReplicateOrchestrator:
     return ReplicateOrchestrator(config)
 
 
-def _fake_el_response(request_id: str, audio_bytes: bytes = b"FAKE_MP3") -> MagicMock:
-    """Build a mock httpx.Response for an ElevenLabs TTS call."""
-    resp = MagicMock()
-    resp.content = audio_bytes
-    resp.headers = {"request-id": request_id}
-    resp.raise_for_status = MagicMock()
-    return resp
+def _mock_audio_result(tmp_path, n: int) -> dict:
+    result = {}
+    for i in range(1, n + 1):
+        p = tmp_path / f"audio_{i}.mp3"
+        p.write_bytes(b"FAKE_MP3")
+        result[f"escena_{i}"] = str(p)
+    return result
 
 
 # ---------------------------------------------------------------------------
-# 1. previous_request_ids chaining
+# 1. generate_audio_v2 receives continuous_narration when provided
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_scene_2_receives_request_id_of_scene_1(tmp_path):
-    """Escena 2 debe recibir el request_id de escena 1 en previous_request_ids."""
+    """generate_audio_v2 is called with explicit continuous_narration."""
     orch = _make_orchestrator(skip_replicate=False)
     orch.output_dir = tmp_path
 
-    captured_payloads = []
+    mock_result = _mock_audio_result(tmp_path, 3)
+    captured = []
 
-    async def fake_post(url, json=None, headers=None):
-        scene_num = len(captured_payloads) + 1
-        captured_payloads.append(json or {})
-        return _fake_el_response(request_id=f"req-{scene_num:04d}")
+    async def mock_v2(**kwargs):
+        captured.append(kwargs)
+        return mock_result
 
-    mock_client = MagicMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=False)
-    mock_client.post = AsyncMock(side_effect=fake_post)
+    with patch("replicate_orchestrator.generate_audio_v2", new=mock_v2):
+        result = await orch.generate_audio_batch(
+            scripts=["Escena uno.", "Escena dos.", "Escena tres."],
+            voice_params={},
+            continuous_narration="Escena uno. Escena dos. Escena tres.",
+            scene_boundaries=["Escena uno.", "Escena dos.", "Escena tres."],
+        )
 
-    with patch("replicate_orchestrator.httpx.AsyncClient", return_value=mock_client):
-        with patch.dict(os.environ, {
-            "TTS_PROVIDER": "elevenlabs",
-            "ELEVENLABS_API_KEY": "test-key",
-            "ELEVENLABS_VOICE_ID": "test-voice",
-        }):
-            result = await orch.generate_audio_batch(
-                scripts=["Escena uno.", "Escena dos.", "Escena tres."],
-                voice_params={},
-            )
-
-    assert len(captured_payloads) == 3
-
-    # Scene 1: no previous_request_ids
-    assert "previous_request_ids" not in captured_payloads[0]
-
-    # Scene 2: receives req-0001 from scene 1
-    assert captured_payloads[1].get("previous_request_ids") == ["req-0001"]
-
-    # Scene 3: receives req-0001 and req-0002
-    assert captured_payloads[2].get("previous_request_ids") == ["req-0001", "req-0002"]
+    assert len(captured) == 1
+    assert captured[0]["continuous_narration"] == "Escena uno. Escena dos. Escena tres."
+    assert captured[0]["scene_boundaries"] == ["Escena uno.", "Escena dos.", "Escena tres."]
+    assert result == mock_result
 
 
 @pytest.mark.asyncio
 async def test_scene_3_receives_request_ids_of_scenes_1_and_2(tmp_path):
-    """Escena 3 con 5 escenas debe recibir los 3 IDs más recientes (max 3)."""
+    """generate_audio_v2 receives all 5 scene boundaries when given."""
     orch = _make_orchestrator(skip_replicate=False)
     orch.output_dir = tmp_path
 
-    captured_prev_ids = []
+    mock_result = _mock_audio_result(tmp_path, 5)
+    captured = []
 
-    async def fake_post(url, json=None, headers=None):
-        idx = len(captured_prev_ids)
-        captured_prev_ids.append(json.get("previous_request_ids", []))
-        return _fake_el_response(request_id=f"req-{idx:04d}")
+    async def mock_v2(**kwargs):
+        captured.append(kwargs)
+        return mock_result
 
-    mock_client = MagicMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=False)
-    mock_client.post = AsyncMock(side_effect=fake_post)
+    with patch("replicate_orchestrator.generate_audio_v2", new=mock_v2):
+        await orch.generate_audio_batch(
+            scripts=["S1", "S2", "S3", "S4", "S5"],
+            voice_params={},
+            continuous_narration="S1 S2 S3 S4 S5",
+            scene_boundaries=["S1", "S2", "S3", "S4", "S5"],
+        )
 
-    with patch("replicate_orchestrator.httpx.AsyncClient", return_value=mock_client):
-        with patch.dict(os.environ, {
-            "TTS_PROVIDER": "elevenlabs",
-            "ELEVENLABS_API_KEY": "test-key",
-            "ELEVENLABS_VOICE_ID": "test-voice",
-        }):
-            await orch.generate_audio_batch(
-                scripts=["S1", "S2", "S3", "S4", "S5"],
-                voice_params={},
-            )
-
-    # Scene 4 (index 3): should have last 3 IDs = req-0000, req-0001, req-0002
-    assert captured_prev_ids[3] == ["req-0000", "req-0001", "req-0002"]
-    # Scene 5 (index 4): should have last 3 IDs = req-0001, req-0002, req-0003
-    assert captured_prev_ids[4] == ["req-0001", "req-0002", "req-0003"]
+    assert len(captured) == 1
+    assert len(captured[0]["scene_boundaries"]) == 5
 
 
 # ---------------------------------------------------------------------------
-# 2. Fallback to MiniMax when first ElevenLabs call fails
+# 2. Fallback: continuous_narration joins scripts when not provided
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_fallback_to_minimax_when_first_elevenlabs_call_fails(tmp_path):
-    """Si ElevenLabs falla en la primera escena, debe caer a MiniMax para todo."""
+    """When continuous_narration omitted, generate_audio_v2 receives joined scripts."""
     orch = _make_orchestrator(skip_replicate=False)
     orch.output_dir = tmp_path
 
-    async def fake_post_fail(url, json=None, headers=None):
-        raise Exception("ElevenLabs 500 Internal Server Error")
+    mock_result = _mock_audio_result(tmp_path, 3)
+    captured = []
 
-    mock_client = MagicMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=False)
-    mock_client.post = AsyncMock(side_effect=fake_post_fail)
+    async def mock_v2(**kwargs):
+        captured.append(kwargs)
+        return mock_result
 
-    minimax_calls = []
+    with patch("replicate_orchestrator.generate_audio_v2", new=mock_v2):
+        result = await orch.generate_audio_batch(
+            scripts=["S1", "S2", "S3"],
+            voice_params={},
+        )
 
-    async def fake_minimax(script, index, voice_params, emotion="auto"):
-        minimax_calls.append(index)
-        p = tmp_path / f"audio_{index+1}.mp3"
-        p.write_bytes(b"MINIMAX_AUDIO")
-        return str(p)
-
-    with patch("replicate_orchestrator.httpx.AsyncClient", return_value=mock_client):
-        with patch.object(orch, "_generate_single_audio", side_effect=fake_minimax):
-            with patch.dict(os.environ, {
-                "TTS_PROVIDER": "elevenlabs",
-                "ELEVENLABS_API_KEY": "test-key",
-                "ELEVENLABS_VOICE_ID": "test-voice",
-            }):
-                result = await orch.generate_audio_batch(
-                    scripts=["S1", "S2", "S3"],
-                    voice_params={},
-                )
-
-    # MiniMax should have been called for all 3 scenes
-    assert sorted(minimax_calls) == [0, 1, 2]
-    # All scenes present in result
-    for key in ["escena_1", "escena_2", "escena_3"]:
-        assert key in result
-        assert result[key] != "SILENT"
+    assert len(captured) == 1
+    assert captured[0]["continuous_narration"] == "S1 S2 S3"
+    assert captured[0]["scene_boundaries"] == ["S1", "S2", "S3"]
 
 
 # ---------------------------------------------------------------------------
-# 3. TTS_PROVIDER=minimax skips ElevenLabs completely
+# 3. TTS_PROVIDER and env are forwarded via generate_audio_v2
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_tts_provider_minimax_skips_elevenlabs(tmp_path):
-    """TTS_PROVIDER=minimax debe saltarse ElevenLabs y usar asyncio.gather."""
+    """generate_audio_v2 is called regardless of TTS_PROVIDER (v2 handles routing)."""
     orch = _make_orchestrator(skip_replicate=False)
     orch.output_dir = tmp_path
 
-    elevenlabs_called = []
+    mock_result = _mock_audio_result(tmp_path, 3)
+    call_count = [0]
 
-    async def fake_post(url, json=None, headers=None):
-        elevenlabs_called.append(url)
-        return _fake_el_response("should-not-be-called")
+    async def mock_v2(**kwargs):
+        call_count[0] += 1
+        return mock_result
 
-    mock_client = MagicMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=False)
-    mock_client.post = AsyncMock(side_effect=fake_post)
+    with patch("replicate_orchestrator.generate_audio_v2", new=mock_v2):
+        with patch.dict(os.environ, {
+            "TTS_PROVIDER": "minimax",
+            "ELEVENLABS_API_KEY": "test-key",
+            "ELEVENLABS_VOICE_ID": "test-voice",
+        }):
+            result = await orch.generate_audio_batch(
+                scripts=["S1", "S2", "S3"],
+                voice_params={},
+            )
 
-    minimax_calls = []
-
-    async def fake_minimax(script, index, voice_params, emotion="auto"):
-        minimax_calls.append(index)
-        p = tmp_path / f"audio_{index+1}.mp3"
-        p.write_bytes(b"MINIMAX")
-        return str(p)
-
-    with patch("replicate_orchestrator.httpx.AsyncClient", return_value=mock_client):
-        with patch.object(orch, "_generate_single_audio", side_effect=fake_minimax):
-            with patch.dict(os.environ, {
-                "TTS_PROVIDER": "minimax",
-                "ELEVENLABS_API_KEY": "test-key",
-                "ELEVENLABS_VOICE_ID": "test-voice",
-            }):
-                result = await orch.generate_audio_batch(
-                    scripts=["S1", "S2", "S3"],
-                    voice_params={},
-                )
-
-    assert elevenlabs_called == [], "ElevenLabs should NOT be called when TTS_PROVIDER=minimax"
-    assert sorted(minimax_calls) == [0, 1, 2]
+    assert call_count[0] == 1, "generate_audio_v2 must be called exactly once"
+    assert len(result) == 3
 
 
 # ---------------------------------------------------------------------------
-# 4. Missing credentials fall back to MiniMax with warning
+# 4. Missing credentials — generate_audio_v2 still called (handles internally)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_missing_elevenlabs_credentials_falls_back_to_minimax(tmp_path):
-    """Sin ELEVENLABS_API_KEY o ELEVENLABS_VOICE_ID, debe caer a MiniMax."""
+    """generate_audio_v2 is called; it handles missing-key fallback internally."""
     orch = _make_orchestrator(skip_replicate=False)
     orch.output_dir = tmp_path
 
-    minimax_calls = []
+    mock_result = _mock_audio_result(tmp_path, 2)
+    call_count = [0]
 
-    async def fake_minimax(script, index, voice_params, emotion="auto"):
-        minimax_calls.append(index)
-        p = tmp_path / f"audio_{index+1}.mp3"
-        p.write_bytes(b"MINIMAX")
-        return str(p)
+    async def mock_v2(**kwargs):
+        call_count[0] += 1
+        return mock_result
 
-    with patch.object(orch, "_generate_single_audio", side_effect=fake_minimax):
-        # TTS_PROVIDER=elevenlabs but no API key or voice ID
-        env = {"TTS_PROVIDER": "elevenlabs"}
-        env.pop("ELEVENLABS_API_KEY", None)
-        env.pop("ELEVENLABS_VOICE_ID", None)
+    with patch("replicate_orchestrator.generate_audio_v2", new=mock_v2):
+        os.environ.pop("ELEVENLABS_API_KEY", None)
+        os.environ.pop("ELEVENLABS_VOICE_ID", None)
 
-        with patch.dict(os.environ, env, clear=False):
-            # Remove keys if set in environment
-            os.environ.pop("ELEVENLABS_API_KEY", None)
-            os.environ.pop("ELEVENLABS_VOICE_ID", None)
+        result = await orch.generate_audio_batch(
+            scripts=["S1", "S2"],
+            voice_params={},
+            emotions=["auto", "auto"],
+        )
 
-            result = await orch.generate_audio_batch(
-                scripts=["S1", "S2"],
-                voice_params={},
-                emotions=["auto", "auto"],
-            )
-
-    assert sorted(minimax_calls) == [0, 1], "MiniMax must handle all scenes on missing creds"
+    assert call_count[0] == 1
     assert "escena_1" in result
     assert "escena_2" in result
 
 
 # ---------------------------------------------------------------------------
-# 5. skip_replicate mock mode returns mock paths and fake request IDs
+# 5. output_dir is forwarded from orchestrator
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_skip_replicate_returns_mock_paths_and_request_ids(tmp_path):
-    """skip_replicate=True debe devolver paths de mock y request IDs sintéticos."""
+    """output_dir from orchestrator is forwarded to generate_audio_v2."""
     orch = _make_orchestrator(skip_replicate=True)
     orch.output_dir = tmp_path
 
-    with patch.dict(os.environ, {
-        "TTS_PROVIDER": "elevenlabs",
-        "ELEVENLABS_API_KEY": "test-key",
-        "ELEVENLABS_VOICE_ID": "test-voice",
-    }):
+    mock_result = _mock_audio_result(tmp_path, 3)
+    captured = []
+
+    async def mock_v2(**kwargs):
+        captured.append(kwargs)
+        return mock_result
+
+    with patch("replicate_orchestrator.generate_audio_v2", new=mock_v2):
         result = await orch.generate_audio_batch(
             scripts=["S1", "S2", "S3"],
             voice_params={},
@@ -275,4 +215,5 @@ async def test_skip_replicate_returns_mock_paths_and_request_ids(tmp_path):
     for key in ["escena_1", "escena_2", "escena_3"]:
         assert key in result
         assert result[key] != "SILENT"
-        assert "audio_" in result[key]
+    # output_dir must be forwarded
+    assert str(captured[0]["output_dir"]) == str(tmp_path)
