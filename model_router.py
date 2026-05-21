@@ -33,6 +33,7 @@ class AudioModelSpec:
     replicate_id: Optional[str]         # None = direct API (not Replicate)
     direct_api: Optional[str] = None    # "elevenlabs" etc.
     cost_per_scene_usd: float = 0.02
+    cost_per_1k_chars_usd: float = 0.0  # ElevenLabs per-character pricing
     notes: str = ""
 
 
@@ -98,8 +99,9 @@ AUDIO_MODELS: Dict[str, AudioModelSpec] = {
     "elevenlabs": AudioModelSpec(
         replicate_id=None,
         direct_api="elevenlabs",
-        cost_per_scene_usd=0.03,
-        notes="STUB — requiere ELEVENLABS_API_KEY y implementación directa.",
+        cost_per_scene_usd=0.0,
+        cost_per_1k_chars_usd=0.10,
+        notes="Directo via httpx. eleven_multilingual_v2 ($0.10/1K chars). Flash v2_5: $0.05/1K.",
     ),
 }
 
@@ -181,3 +183,44 @@ def resolve_replicate_video_id(video_model: str) -> str:
             "Use 'disabled' to skip video generation entirely."
         )
     return spec.replicate_id
+
+
+# ElevenLabs per-model pricing ($/1K chars)
+_ELEVENLABS_COST_PER_1K = {
+    "eleven_multilingual_v2": 0.10,
+    "eleven_flash_v2_5": 0.05,
+    "eleven_turbo_v2_5": 0.05,  # deprecated alias for flash
+}
+
+
+def estimate_tts_cost(
+    text: str,
+    provider: str = "elevenlabs",
+    model: Optional[str] = None,
+    scene_count: int = 1,
+) -> float:
+    """Estimate TTS cost in USD.
+
+    ElevenLabs: per-character pricing ($/1K chars).
+    MiniMax: per-scene pricing ($/scene).
+
+    Args:
+        text: Text to synthesize (character count used for ElevenLabs).
+        provider: "elevenlabs" or "minimax".
+        model: ElevenLabs model ID. Default: eleven_multilingual_v2.
+        scene_count: Number of scenes (MiniMax only).
+
+    Returns:
+        Estimated cost in USD.
+    """
+    if provider == "elevenlabs":
+        rate = _ELEVENLABS_COST_PER_1K.get(
+            model or "eleven_multilingual_v2",
+            0.10,
+        )
+        return len(text) / 1000 * rate
+    if provider == "minimax":
+        spec = AUDIO_MODELS.get("minimax")
+        cost_per_scene = spec.cost_per_scene_usd if spec else 0.02
+        return scene_count * cost_per_scene
+    return 0.0
