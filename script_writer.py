@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from typing import Dict, List, Optional
 
 from anthropic import Anthropic
@@ -379,6 +379,23 @@ class Script:
     raw_response: str
     # voiceover-storytelling compat aliases (optional fields with defaults)
     target_duration_s: int = 0
+
+    # V2 Fase 1: narración continua para TTS de 1 llamada
+    continuous_narration: str = field(default="", init=False)
+    scene_boundaries: list = field(default_factory=list, init=False)
+
+    def __post_init__(self):
+        """Popula continuous_narration y scene_boundaries desde scenes."""
+        scene_entries = sorted(
+            [(k, v) for k, v in self.scenes.items() if k.startswith("escena_")],
+            key=lambda x: x[0],
+        )
+        texts = []
+        for _, v in scene_entries:
+            narr = (v.get("audio_script") or v.get("narration") or "").strip()
+            texts.append(narr)
+        self.scene_boundaries = texts
+        self.continuous_narration = " ".join(t for t in texts if t)
 
     # Properties for back-compat with voiceover-storytelling branch tests/code
     @property
