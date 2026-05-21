@@ -68,3 +68,41 @@ def test_scene_segment_dataclass():
     seg = SceneSegment(scene_idx=0, start_s=0.0, end_s=6.2, confidence=0.85)
     assert seg.scene_idx == 0
     assert seg.end_s == 6.2
+
+
+def test_voice_config_to_api_dict():
+    vc = VoiceConfig(
+        voice_id="test_id", model_id="eleven_multilingual_v2",
+        stability=0.65, similarity_boost=0.80, style=0.20,
+        use_speaker_boost=True, output_format="mp3_44100_192"
+    )
+    d = vc.to_api_dict()
+    assert d["model_id"] == "eleven_multilingual_v2"
+    assert d["voice_settings"]["stability"] == 0.65
+    assert d["voice_settings"]["use_speaker_boost"] is True
+    assert "output_format" not in d  # output_format goes in URL, not body
+
+
+def test_load_voice_config_file_not_found():
+    with pytest.raises(RuntimeError, match="not found"):
+        load_voice_config("/nonexistent/path.json")
+
+
+def test_load_voice_config_invalid_json(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ not valid json }")
+    with pytest.raises(RuntimeError, match="JSON invalid"):
+        load_voice_config(str(bad))
+
+
+def test_load_voice_config_empty_voice_id_raises(tmp_path):
+    cfg = {"elevenlabs": {"model_id": "eleven_multilingual_v2", "voice_id": "",
+                          "output_format": "mp3_44100_192",
+                          "voice_settings": {"stability": 0.65, "similarity_boost": 0.80,
+                                             "style": 0.20, "use_speaker_boost": True}},
+           "alignment": {"tool": "whisper-timestamped", "model_size": "small",
+                         "language": "es", "confidence_threshold": 0.60}}
+    p = tmp_path / "cfg.json"
+    p.write_text(json.dumps(cfg))
+    with pytest.raises(RuntimeError, match="voice_id is empty"):
+        load_voice_config(str(p))

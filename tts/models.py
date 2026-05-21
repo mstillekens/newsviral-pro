@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Optional
 
 
 @dataclass
@@ -54,13 +53,18 @@ class SceneSegment:
 
 def load_voice_config(config_path: str) -> VoiceConfig:
     """Load VoiceConfig from JSON; env vars override individual fields."""
-    with open(config_path) as f:
-        cfg = json.load(f)
+    try:
+        with open(config_path) as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        raise RuntimeError(f"TTS config file not found: {config_path}") from None
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"TTS config JSON invalid at {config_path}: {e}") from e
 
     el = cfg.get("elevenlabs", {})
     vs = el.get("voice_settings", {})
 
-    return VoiceConfig(
+    voice_config = VoiceConfig(
         voice_id=os.environ.get("ELEVENLABS_VOICE_ID") or el.get("voice_id", ""),
         model_id=os.environ.get("ELEVENLABS_MODEL_ID") or el.get("model_id", "eleven_multilingual_v2"),
         output_format=os.environ.get("ELEVENLABS_OUTPUT_FORMAT") or el.get("output_format", "mp3_44100_192"),
@@ -69,3 +73,11 @@ def load_voice_config(config_path: str) -> VoiceConfig:
         style=vs.get("style", 0.20),
         use_speaker_boost=vs.get("use_speaker_boost", True),
     )
+
+    if not voice_config.voice_id:
+        raise RuntimeError(
+            "ElevenLabs voice_id is empty. Set ELEVENLABS_VOICE_ID env var or "
+            "add voice_id to config/tts_config.json elevenlabs block."
+        )
+
+    return voice_config
