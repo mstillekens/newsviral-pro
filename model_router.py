@@ -86,9 +86,9 @@ VIDEO_MODELS: Dict[str, VideoModelSpec] = {
 
 AUDIO_MODELS: Dict[str, AudioModelSpec] = {
     "minimax": AudioModelSpec(
-        replicate_id="minimax/speech-02-hd",
+        replicate_id="minimax/speech-2.8-hd",
         cost_per_scene_usd=0.02,
-        notes="Producción principal. Maneja español bien con language_boost.",
+        notes="Producción principal. Speech-2.8 HD — #1 calidad global 2026, mismo costo que 02-hd.",
     ),
     "gemini-tts": AudioModelSpec(
         replicate_id="google/gemini-3.1-flash-tts",

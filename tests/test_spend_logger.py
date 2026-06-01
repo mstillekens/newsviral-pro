@@ -29,7 +29,7 @@ def test_unknown_model_uses_zero_cost(tmp_project):
 def test_summary_aggregates_per_day(tmp_project):
     record("black-forest-labs/flux-pro", "escena_1")
     record("bytedance/seedance-1-pro", "escena_1")
-    record("minimax/speech-02-hd", "escena_1")
+    record("minimax/speech-2.8-hd", "escena_1")
     s = summary(days=1)
     today = datetime.now().strftime("%Y-%m-%d")
     assert today in s
@@ -37,7 +37,7 @@ def test_summary_aggregates_per_day(tmp_project):
     assert today_summary["total_usd"] == pytest.approx(
         COST_PER_CALL["black-forest-labs/flux-pro"]
         + COST_PER_CALL["bytedance/seedance-1-pro"]
-        + COST_PER_CALL["minimax/speech-02-hd"]
+        + COST_PER_CALL["minimax/speech-2.8-hd"]
     )
     assert today_summary["call_count"] == 3
 

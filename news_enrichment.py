@@ -51,7 +51,7 @@ INTL_RSS_FEEDS = [
     ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"),
 ]
 
-REDDIT_SUBS = ["news", "worldnews", "nottheonion"]
+REDDIT_SUBS = ["news", "worldnews", "nottheonion", "mexico", "quintanaroo", "cancun"]
 
 AI_IMAGE_URL_HINTS = (
     "midjourney", "dalle", "dall-e", "stable-diffusion",

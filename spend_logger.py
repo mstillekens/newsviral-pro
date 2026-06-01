@@ -25,10 +25,14 @@ JSONL_PATH = Path("logs/spend.jsonl")
 COST_PER_CALL: Dict[str, float] = {
     "black-forest-labs/flux-pro": 0.055,
     "black-forest-labs/flux-canny-pro": 0.055,
+    "bfl/flux-pro-1.1": 0.040,               # BFL API directa — más barata que Replicate
+    "bfl/flux-pro": 0.050,
+    "bfl/flux-canny-pro": 0.050,
     "bytedance/seedance-1-pro": 0.45,        # ~$0.45 per 5s @ 1080p; we use 8s ≈ $0.72 actual, but we per-call here
-    "minimax/speech-02-hd": 0.005,
+    "minimax/speech-2.8-hd": 0.005,
     "minimax/voice-cloning": 0.005,
     "devxpy/cog-wav2lip": 0.05,
+    "pexels/stock": 0.0,                     # B-roll gratuito
 }
 
 

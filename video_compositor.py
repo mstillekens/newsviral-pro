@@ -216,7 +216,7 @@ class VideoCompositor:
                 fade_start = max(0.1, audio_dur - 0.4)
                 audio_filter = (
                     "[1:a]aresample=48000,"
-                    "loudnorm=I=-16:TP=-1.5:LRA=11,"
+                    "loudnorm=I=-14:TP=-1.0:LRA=11,"
                     f"afade=t=out:st={fade_start:.3f}:d=0.4,"
                     "adelay=300|300,apad[aout]"
                 )
@@ -527,7 +527,7 @@ class VideoCompositor:
         cmd = [
             FFMPEG_BIN, "-y",
             "-i", audio_path,
-            "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-af", "loudnorm=I=-14:TP=-1.0:LRA=11",
             output_path
         ]
 
@@ -605,7 +605,7 @@ class VideoCompositor:
             fade_start = max(0.1, dur_s - 0.6)
             af_chain_parts.append(f"afade=t=out:st={fade_start:.3f}:d=0.6")
         # Always apply loudnorm at export for consistency.
-        af_chain_parts.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+        af_chain_parts.append("loudnorm=I=-14:TP=-1.0:LRA=11")
         af_chain = ",".join(af_chain_parts)
 
         cmd = [

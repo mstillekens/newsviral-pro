@@ -28,6 +28,8 @@ import replicate
 from spend_logger import record as record_spend
 from voice_uploader import resolve_voice_reference
 from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id
+from bfl_client import generate_image_bfl, BFL_COST_PER_IMAGE
+from pexels_client import is_generic_scene, search_video, prompt_to_pexels_query
 
 logging.basicConfig(
     level=logging.INFO,
@@ -204,6 +206,17 @@ class ReplicateOrchestrator:
 
         use_canny = bool(reference_image_url)
         model = IMAGE_MODELS["flux-canny-pro"].replicate_id if use_canny else IMAGE_MODELS["flux-pro"].replicate_id
+
+        # Intentar BFL API directa primero (más barata, misma calidad)
+        if not use_canny and not self.config.skip_replicate:
+            bfl_model = "flux-pro-1.1"
+            w, h = (576, 1024) if self.config.video_aspect_ratio == "9:16" else (1024, 576)
+            bfl_url = await generate_image_bfl(prompt=prompt[:500], width=w, height=h, model=bfl_model)
+            if bfl_url:
+                record_spend(f"bfl/{bfl_model}", scene=f"escena_{index+1}")
+                logger.info(f"✅ [IMG-{index+1}] BFL directa (Replicate no usado)")
+                return bfl_url
+            logger.debug(f"[IMG-{index+1}] BFL no disponible — usando Replicate")
 
         rl_retries = 0  # rate-limit retries don't count against real failures
         attempt = 0
@@ -467,7 +480,22 @@ class ReplicateOrchestrator:
     # ----- VIDEO CLIPS (Seedance) -----
 
     async def _animate_single(self, image_url: str, motion_prompt: str, index: int) -> str:
-        """Seedance (or other video model) image-to-video. Returns local mp4 path."""
+        """Seedance (or other video model) image-to-video. Returns local mp4 path.
+
+        Intenta Pexels B-roll gratuito primero para escenas genéricas.
+        Solo llama a Seedance si Pexels no tiene match adecuado.
+        """
+        # Pexels B-roll: intentar primero para escenas genéricas (ahorra $0.45/escena)
+        if not self.config.skip_replicate and is_generic_scene(motion_prompt):
+            pexels_query = prompt_to_pexels_query(motion_prompt)
+            orientation = "portrait" if self.config.video_aspect_ratio == "9:16" else "landscape"
+            pexels = await search_video(pexels_query, orientation=orientation)
+            if pexels:
+                local = await self._download_file(pexels.url, f"video_{index+1}.mp4")
+                record_spend("pexels/stock", scene=f"escena_{index+1}")
+                logger.info(f"✅ [VID-{index+1}] Pexels B-roll ({pexels.photographer}) — Seedance no usado")
+                return str(local)
+
         rl_retries = 0
         attempt = 0
         # Resolve raw Replicate model ID from the model_router key.
@@ -918,12 +946,12 @@ class ReplicateOrchestrator:
                 output = await asyncio.wait_for(
                     asyncio.to_thread(
                         self.client.run,
-                        "minimax/speech-02-hd",
+                        "minimax/speech-2.8-hd",
                         input=audio_input,
                     ),
                     timeout=self.config.timeout_audio_min * 60 + 30,
                 )
-                record_spend("minimax/speech-02-hd", scene=f"escena_{index+1}")
+                record_spend("minimax/speech-2.8-hd", scene=f"escena_{index+1}")
                 local = await self._download_file(output, f"audio_{index+1}.mp3")
                 logger.info(f"✅ [AUD-{index+1}] {local}")
                 return str(local)
