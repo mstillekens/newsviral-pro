@@ -213,6 +213,15 @@ p { margin: 6px 0; }
   background: var(--ok-soft);
   color: var(--ok);
 }
+.tag.channel {
+  background: #e8f0fe;
+  color: #1a73e8;
+}
+.settings-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
 .settings-form {
   margin-top: 14px;
   display: grid;

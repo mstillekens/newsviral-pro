@@ -18,6 +18,7 @@
     ⚙️ Ajustes del video
     <span class="settings-tags">
       {% if current_applied_preset %}<span class="tag preset">{{ current_applied_preset.replace('_',' ') }}</span>{% endif %}
+      {% if available_channels %}<span class="tag channel">📺 {{ current_channel_id }}</span>{% endif %}
       <span class="tag">{{ current_style }}</span>
       <span class="tag">{{ current_narrative_mode.replace('_',' ') }}</span>
       <span class="tag">{{ current_scene_count }}esc</span>
@@ -29,6 +30,20 @@
     </span>
   </summary>
   <form action="/settings" method="post" class="settings-form">
+
+    {% if available_channels %}
+    <fieldset class="settings-group">
+      <legend>📺 Canal</legend>
+      <label>Canal activo
+        <select name="channel_id" onchange="this.form.submit()">
+          {% for cid, cname in available_channels %}
+          <option value="{{ cid }}" {% if cid == current_channel_id %}selected{% endif %}>{{ cname }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="settings-hint">El canal define estilo, ancla, voz y modo narrativo por defecto.</p>
+    </fieldset>
+    {% endif %}
 
     <fieldset class="settings-group">
       <legend>Narrativa</legend>

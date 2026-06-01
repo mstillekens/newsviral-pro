@@ -318,6 +318,28 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
         update_state(_note_error)
         return
 
+    # Aplicar ChannelConfig si hay channel_id en las opciones
+    _channel_id = opts.get("channel_id", "")
+    if _channel_id:
+        try:
+            from channel_engine import load_channel
+            _ch = load_channel(_channel_id)
+            _kw = _ch.to_pipeline_kwargs()
+            # Sobreescribir cfg con valores del canal (sin tocar campos manuales del usuario)
+            if _kw.get("narrative_mode") and not opts.get("narrative_mode"):
+                cfg.narrative_mode = _kw["narrative_mode"]
+            if _kw.get("visual_style"):
+                cfg.style = _kw["visual_style"]
+            if _kw.get("vertical") is not None and not opts.get("vertical"):
+                cfg.vertical = _kw["vertical"]
+            if _kw.get("scenes") and not opts.get("scene_count"):
+                cfg.scene_count = _kw["scenes"]
+            if _kw.get("video_model") and not opts.get("video_model"):
+                cfg.video_model = _kw["video_model"]
+            logger.info(f"✅ ChannelConfig aplicado: {_channel_id} → modo={cfg.narrative_mode} estilo={cfg.style}")
+        except Exception as _ce:
+            logger.warning(f"ChannelConfig '{_channel_id}' no pudo cargarse: {_ce} — usando cfg por defecto")
+
     # Resolve style name (fallback to env default if invalid).
     style_name = cfg.style if cfg.style in STYLE_VARIANTS else _env_default_style()
     if style_name not in STYLE_VARIANTS:
@@ -636,6 +658,27 @@ async def run_pipeline_phase_a(job_id: str, item_dict: Dict[str, Any]) -> None:
             s["jobs"][job_id]["error"] = str(ve)
         update_state(_note_ve)
         return
+
+    # Aplicar ChannelConfig si hay channel_id
+    _ch_id = opts.get("channel_id", "")
+    if _ch_id:
+        try:
+            from channel_engine import load_channel
+            _ch = load_channel(_ch_id)
+            _kw = _ch.to_pipeline_kwargs()
+            if _kw.get("narrative_mode") and not opts.get("narrative_mode"):
+                cfg.narrative_mode = _kw["narrative_mode"]
+            if _kw.get("visual_style"):
+                cfg.style = _kw["visual_style"]
+            if _kw.get("vertical") is not None and not opts.get("vertical"):
+                cfg.vertical = _kw["vertical"]
+            if _kw.get("scenes") and not opts.get("scene_count"):
+                cfg.scene_count = _kw["scenes"]
+            if _kw.get("video_model") and not opts.get("video_model"):
+                cfg.video_model = _kw["video_model"]
+            logger.info(f"✅ [PhaseA] ChannelConfig: {_ch_id} → modo={cfg.narrative_mode} estilo={cfg.style}")
+        except Exception as _ce:
+            logger.warning(f"[PhaseA] ChannelConfig '{_ch_id}' falló: {_ce}")
 
     style_name = cfg.style if cfg.style in STYLE_VARIANTS else _env_default_style()
     if style_name not in STYLE_VARIANTS:
@@ -1177,6 +1220,14 @@ async def index(request: Request, _: None = Depends(require_auth)):
     # Current generation settings — read from session state with env fallback.
     settings = state.get("settings", {}) or {}
     radar_stats = state.get("radar_stats", {})
+    # Channel Engine — cargar canales disponibles
+    try:
+        from channel_engine import get_registry
+        _reg = get_registry()
+        available_channels = [(cid, _reg.get(cid).display_name) for cid in _reg.list()]
+    except Exception:
+        available_channels = []
+    current_channel_id = settings.get("channel_id", "qroo_noticias")
     return templates.TemplateResponse("index.html", {
         "request": request,
         "pending": pending,
@@ -1209,6 +1260,8 @@ async def index(request: Request, _: None = Depends(require_auth)):
             ("neutral", "Neutral / Fondo"),
         ],
         "presets": [p.to_dict() for p in list_presets()],
+        "available_channels": available_channels,
+        "current_channel_id": current_channel_id,
         "narrative_modes": [
             ("anchor_camera", "Ancla en Cámara"),
             ("voiceover_only", "Solo Voz en Off"),
@@ -1233,6 +1286,7 @@ async def update_settings(
     narrative_mode: str = Form("anchor_camera"),
     scene_count: str = Form("3"),
     video_model: str = Form("seedance-2-pro"),
+    channel_id: str = Form("qroo_noticias"),
     voice_model: str = Form("minimax"),
     xtts_language: str = Form("es"),
     xtts_cleanup_voice: str = Form(""),
@@ -1272,6 +1326,7 @@ async def update_settings(
             "ducking_enabled": ducking_enabled == "on",
             "target_loudness_lufs": loudness,
             "require_manual_approval": require_manual_approval == "on",
+            "channel_id": channel_id,
             # preserve fields that aren't in the form
             "applied_preset": prev.get("applied_preset", ""),
             "quality_preset": prev.get("quality_preset", ""),
@@ -1350,6 +1405,7 @@ async def decide(
             "require_manual_approval": current_settings.get("require_manual_approval", False),
             "quality_preset": current_settings.get("quality_preset", ""),
             "applied_preset": current_settings.get("applied_preset", ""),
+            "channel_id": current_settings.get("channel_id", "qroo_noticias"),
         }}
 
         def mut_with_job(s):
