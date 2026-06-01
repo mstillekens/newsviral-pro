@@ -1,0 +1,87 @@
+# Canal — México Hoy (Noticias Nacionales)
+# Template: NowThis/AJ+ — enfoque nacional, estilo editorial serio
+# Nicho: política, economía, sociedad, breaking news México
+
+channel_id: noticias_nacionales
+display_name: "México Hoy"
+tagline: "Lo que pasa en México, sin filtros"
+region: nacional
+niche: noticias
+language: es-MX
+
+template: nowthis_motion_graphics
+
+anchor:
+  id: don_polibruh
+  name: "Don Polibruh"
+  portrait_path: anchor_portraits/don_polibruh.jpg
+  voice_provider: minimax
+  voice_id: "male-qn-jingzong-en-v1"
+  tts_model: minimax_hd
+  closing_phrase: "Eso es México Hoy. Hasta mañana."
+  gender: male
+
+brand:
+  primary_color: "#1A1A2E"      # azul oscuro editorial
+  secondary_color: "#E94560"    # rojo noticias
+  accent_color: "#FFFFFF"
+  logo_path: assets/logo.png
+  visual_style: documentary
+  bg_music_path: null
+
+news:
+  sources:
+    - type: google_news
+      query: "México noticias política economía"
+      source_country: MX
+      label: "Google News Nacional"
+    - type: rss
+      url: "https://feeds.eluniversal.com.mx/rss/ultimas.xml"
+      label: "El Universal"
+    - type: rss
+      url: "https://www.milenio.com/rss"
+      label: "Milenio"
+    - type: rss
+      url: "https://www.reforma.com/rss/portada.xml"
+      label: "Reforma"
+    - type: reddit
+      subreddit: mexico
+      label: "Reddit r/mexico"
+  min_score: 65
+  keywords_boost:
+    - sheinbaum
+    - morena
+    - senado
+    - cámara de diputados
+    - economía
+    - peso
+    - inflación
+    - pemex
+    - cfe
+    - seguridad
+    - crimen organizado
+    - sismo
+    - desastre
+
+pipeline:
+  scenes: 6
+  duration_target_s: 60
+  narrative_mode: voiceover_only
+  video_model: seedance-1-pro
+  image_model: flux-pro
+  pexels_first: true
+  min_score: 65
+
+features:
+  lip_sync: false
+  vertical: true
+  subtitles: true
+  music: false
+  political_filter: true        # extra importante para noticias políticas
+
+export:
+  lufs_target: -14
+  true_peak_dbtp: -1.0
+  formats:
+    - mp4_1080p
+  max_per_video_usd: 1.80

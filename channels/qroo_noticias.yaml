@@ -1,0 +1,84 @@
+# Canal 0 — Voz del Pueblo (Quintana Roo)
+# El canal original de NewsViral PRO. Replica el comportamiento actual exacto.
+# Región: Quintana Roo / Riviera Maya / Caribe Mexicano
+
+channel_id: qroo_noticias
+display_name: "Voz del Pueblo QRoo"
+tagline: "La noticia del Caribe que sí importa"
+region: "Quintana Roo"
+niche: noticias
+language: es-MX
+
+template: tv_regional
+
+anchor:
+  id: compa_caribe
+  name: "El Compa Caribe"
+  portrait_path: anchor_portraits/compa_caribe.jpg
+  voice_provider: minimax
+  voice_id: "Calm_Woman"
+  tts_model: minimax_hd
+  closing_phrase: "Y eso es todo por hoy, desde el Caribe mexicano."
+  gender: male
+
+brand:
+  primary_color: "#1B4332"
+  secondary_color: "#FFFFFF"
+  accent_color: "#E8250D"
+  logo_path: assets/logo.png
+  visual_style: caricature
+  bg_music_path: null
+
+news:
+  sources:
+    - type: google_news
+      query: "Quintana Roo noticias"
+      source_country: MX
+      label: "Google News QRoo"
+    - type: rss
+      url: "https://www.sipse.com/rss/ultimas-noticias.xml"
+      label: "SIPSE"
+    - type: rss
+      url: "https://www.poresto.net/feed"
+      label: "PorEsto QRoo"
+    - type: reddit
+      subreddit: quintanaroo
+      label: "Reddit r/quintanaroo"
+    - type: reddit
+      subreddit: cancun
+      label: "Reddit r/cancun"
+  min_score: 60
+  keywords_boost:
+    - cancún
+    - playa del carmen
+    - tulum
+    - cozumel
+    - chetumal
+    - holbox
+    - sargazo
+    - turista
+    - huracán
+    - mara lezama
+    - quintana roo
+
+pipeline:
+  scenes: 6
+  duration_target_s: 60
+  narrative_mode: anchor_camera
+  video_model: seedance-1-pro
+  image_model: flux-pro
+  pexels_first: true
+
+features:
+  lip_sync: false
+  vertical: true
+  subtitles: true
+  music: false
+  political_filter: true
+
+export:
+  lufs_target: -14
+  true_peak_dbtp: -1.0
+  formats:
+    - mp4_1080p
+  max_per_video_usd: 2.00
