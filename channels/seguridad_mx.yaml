@@ -1,0 +1,91 @@
+# Canal — Alerta México (Seguridad y Nota Roja)
+# Template: TV Regional — impacto, urgencia, credibilidad
+# Nicho: seguridad, nota roja, alertas, operativos, desastres naturales
+
+channel_id: seguridad_mx
+display_name: "Alerta México"
+tagline: "Lo que necesitas saber para estar seguro."
+region: nacional
+niche: seguridad
+language: es-MX
+
+template: tv_regional
+
+anchor:
+  id: cuauh_banqueta
+  name: "El Cuauhtémoc"
+  portrait_path: anchor_portraits/cuauh_banqueta.jpg
+  voice_provider: minimax
+  voice_id: "male-qn-jingzong-en-v1"
+  tts_model: minimax_hd
+  closing_phrase: "Mantente alerta. Cuídate mucho."
+  gender: male
+
+brand:
+  primary_color: "#8B0000"       # rojo oscuro urgencia
+  secondary_color: "#FFFFFF"
+  accent_color: "#FFD700"        # amarillo alerta
+  logo_path: assets/logo.png
+  visual_style: documentary
+  bg_music_path: null
+
+news:
+  sources:
+    - type: google_news
+      query: "seguridad México operativo detenidos balacera alerta"
+      source_country: MX
+      label: "Google News Seguridad"
+    - type: rss
+      url: "https://www.milenio.com/rss/policia"
+      label: "Milenio Policiaca"
+    - type: rss
+      url: "https://www.eluniversal.com.mx/rss/nacion.xml"
+      label: "El Universal Nación"
+    - type: rss
+      url: "https://www.sipse.com/rss/ultimas-noticias.xml"
+      label: "SIPSE QRoo Seguridad"
+    - type: reddit
+      subreddit: mexico
+      label: "Reddit r/mexico"
+    - type: reddit
+      subreddit: quintanaroo
+      label: "Reddit r/quintanaroo"
+  min_score: 65
+  keywords_boost:
+    - balacera
+    - detenido
+    - operativo
+    - narcotráfico
+    - cartel
+    - secuestro
+    - rescate
+    - alerta
+    - sismo
+    - huracán
+    - tormenta
+    - incendio
+    - accidente
+    - víctimas
+
+pipeline:
+  scenes: 5
+  duration_target_s: 45
+  narrative_mode: anchor_camera
+  video_model: seedance-1-pro
+  image_model: flux-pro
+  pexels_first: true
+  min_score: 65
+
+features:
+  lip_sync: false
+  vertical: true
+  subtitles: true
+  music: false               # sin música — urgencia real
+  political_filter: true
+
+export:
+  lufs_target: -14
+  true_peak_dbtp: -1.0
+  formats:
+    - mp4_1080p
+  max_per_video_usd: 1.50

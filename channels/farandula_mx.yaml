@@ -1,0 +1,84 @@
+# Canal — Chisme & Farándula MX
+# Template: Creator Nicho — energético, colorido, pacing rápido
+# Nicho: entretenimiento, celebridades, TV, música, cine México
+
+channel_id: farandula_mx
+display_name: "Chisme & Farándula MX"
+tagline: "El chisme que nadie te contó... hasta ahora."
+region: nacional
+niche: entretenimiento
+language: es-MX
+
+template: creator_niche
+
+anchor:
+  id: dona_chispas
+  name: "Doña Chispas"
+  portrait_path: anchor_portraits/dona_chispas.jpg
+  voice_provider: minimax
+  voice_id: "Calm_Woman"
+  tts_model: minimax_hd
+  closing_phrase: "Y eso es todo el chisme de hoy. ¡Hasta mañana, cariño!"
+  gender: female
+
+brand:
+  primary_color: "#FF1493"       # rosa fuerte
+  secondary_color: "#FFD700"     # dorado
+  accent_color: "#FFFFFF"
+  logo_path: assets/logo.png
+  visual_style: loonytunes
+  bg_music_path: null
+
+news:
+  sources:
+    - type: google_news
+      query: "farándula México celebridades espectáculos TV"
+      source_country: MX
+      label: "Google News Farándula"
+    - type: rss
+      url: "https://www.milenio.com/rss/espectaculos"
+      label: "Milenio Espectáculos"
+    - type: rss
+      url: "https://www.eluniversal.com.mx/rss/espectaculos.xml"
+      label: "El Universal Espectáculos"
+    - type: reddit
+      subreddit: mexico
+      label: "Reddit r/mexico entretenimiento"
+  min_score: 50
+  keywords_boost:
+    - escándalo
+    - viral
+    - famoso
+    - telenovela
+    - separación
+    - boda
+    - embarazo
+    - pelea
+    - premio
+    - concierto
+    - canción
+    - pop
+    - reggaeton
+
+pipeline:
+  scenes: 4
+  duration_target_s: 30
+  narrative_mode: voiceover_only
+  video_model: seedance-1-pro
+  image_model: flux-schnell
+  pexels_first: true
+  min_score: 50
+
+features:
+  lip_sync: false
+  vertical: true
+  subtitles: true
+  music: true
+  political_filter: false
+
+export:
+  lufs_target: -12
+  true_peak_dbtp: -1.0
+  formats:
+    - mp4_1080p
+  max_per_video_usd: 0.60

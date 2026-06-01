@@ -1,0 +1,88 @@
+# Canal — Caribe Mexicano Turismo
+# Template: NowThis/AJ+ — visual espectacular, b-roll playa/naturaleza
+# Nicho: turismo, viajes, Riviera Maya, Cancún, hoteles, tips viajeros
+
+channel_id: turismo_caribe
+display_name: "Caribe Mexicano"
+tagline: "El paraíso que te espera."
+region: "Quintana Roo"
+niche: turismo
+language: es-MX
+
+template: nowthis_motion_graphics
+
+anchor:
+  id: compa_caribe
+  name: "El Compa Caribe"
+  portrait_path: anchor_portraits/compa_caribe.jpg
+  voice_provider: minimax
+  voice_id: "Calm_Woman"
+  tts_model: minimax_hd
+  closing_phrase: "El Caribe te espera. Hasta pronto."
+  gender: male
+
+brand:
+  primary_color: "#006994"       # azul caribe
+  secondary_color: "#FFFFFF"
+  accent_color: "#F4A300"        # dorado arena
+  logo_path: assets/logo.png
+  visual_style: documentary
+  bg_music_path: null
+
+news:
+  sources:
+    - type: google_news
+      query: "Cancún Riviera Maya Tulum turismo viajes Caribe"
+      source_country: MX
+      label: "Google News Turismo QRoo"
+    - type: rss
+      url: "https://www.sipse.com/rss/ultimas-noticias.xml"
+      label: "SIPSE QRoo"
+    - type: rss
+      url: "https://www.cancunmesse.com.mx/feed"
+      label: "Cancún Messe"
+    - type: reddit
+      subreddit: cancun
+      label: "Reddit r/cancun"
+    - type: reddit
+      subreddit: mexico
+      label: "Reddit r/mexico viajes"
+  min_score: 50
+  keywords_boost:
+    - cancún
+    - tulum
+    - playa del carmen
+    - holbox
+    - cozumel
+    - hotel
+    - resort
+    - cenote
+    - snorkel
+    - buceo
+    - sargazo
+    - vuelo
+    - temporada
+    - turista
+    - viaje
+
+pipeline:
+  scenes: 6
+  duration_target_s: 45
+  narrative_mode: voiceover_only
+  video_model: seedance-1-pro
+  image_model: flux-pro
+  pexels_first: true       # turismo = escenas genéricas ideales para Pexels
+
+features:
+  lip_sync: false
+  vertical: true
+  subtitles: true
+  music: true
+  political_filter: false
+
+export:
+  lufs_target: -14
+  true_peak_dbtp: -1.0
+  formats:
+    - mp4_1080p
+  max_per_video_usd: 1.20

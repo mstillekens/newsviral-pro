@@ -1,0 +1,86 @@
+# Canal — Crypto & Finanzas MX
+# Template: Creator Nicho — estética cyberpunk/dark, pacing agresivo
+# Nicho: crypto, bitcoin, peso, economía personal, inversiones
+
+channel_id: crypto_finanzas
+display_name: "Crypto & Finanzas MX"
+tagline: "Tu dinero, tu futuro. Sin rodeos."
+region: nacional
+niche: finanzas
+language: es-MX
+
+template: creator_niche
+
+anchor:
+  id: don_polibruh
+  name: "El Gurú"
+  portrait_path: anchor_portraits/don_polibruh.jpg
+  voice_provider: minimax
+  voice_id: "male-qn-jingzong-en-v1"
+  tts_model: minimax_hd
+  closing_phrase: "Invierte inteligente. Hasta la próxima."
+  gender: male
+
+brand:
+  primary_color: "#0D0D0D"       # negro total
+  secondary_color: "#00FF88"     # verde crypto
+  accent_color: "#FF6B00"        # naranja alerta
+  logo_path: assets/logo.png
+  visual_style: retro_noir
+  bg_music_path: null
+
+news:
+  sources:
+    - type: google_news
+      query: "bitcoin ethereum crypto México finanzas inversión"
+      source_country: MX
+      label: "Google News Crypto"
+    - type: rss
+      url: "https://es.cointelegraph.com/rss"
+      label: "CoinTelegraph ES"
+    - type: rss
+      url: "https://www.eleconomista.com.mx/rss/mercados.xml"
+      label: "El Economista Mercados"
+    - type: reddit
+      subreddit: MexicoFinanciero
+      label: "Reddit r/MexicoFinanciero"
+    - type: reddit
+      subreddit: BitcoinMexico
+      label: "Reddit r/BitcoinMexico"
+  min_score: 55
+  keywords_boost:
+    - bitcoin
+    - ethereum
+    - crypto
+    - peso
+    - dólar
+    - inflación
+    - tasas
+    - banxico
+    - inversión
+    - finanzas personales
+    - bolsa
+    - mercados
+
+pipeline:
+  scenes: 4
+  duration_target_s: 30
+  narrative_mode: voiceover_only
+  video_model: seedance-1-pro
+  image_model: flux-schnell
+  pexels_first: true
+  min_score: 55
+
+features:
+  lip_sync: false
+  vertical: true
+  subtitles: true
+  music: true
+  political_filter: false
+
+export:
+  lufs_target: -12
+  true_peak_dbtp: -1.0
+  formats:
+    - mp4_1080p
+  max_per_video_usd: 0.80
