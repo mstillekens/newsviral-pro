@@ -26,6 +26,8 @@ class VideoModelSpec:
     supports_image_input: bool = True
     experimental: bool = False
     notes: str = ""
+    provider: str = "replicate"      # "replicate" | "higgsfield"
+    higgsfield_jst: str = ""         # job_set_type del CLI (p. ej. "seedance_2_0")
 
 
 @dataclass
@@ -81,6 +83,16 @@ VIDEO_MODELS: Dict[str, VideoModelSpec] = {
         supports_9_16=True,
         supports_16_9=True,
         notes="Sin video — solo imágenes FLUX. ~9× más barato.",
+    ),
+    "higgsfield-seedance-2": VideoModelSpec(
+        replicate_id="",
+        cost_per_scene_usd=0.30,
+        provider="higgsfield",
+        higgsfield_jst="seedance_2_0",
+        supports_9_16=True,
+        max_duration_secs=15,
+        supports_image_input=True,
+        notes="Seedance 2.0 vía CLI de Higgsfield (i2v). Fallos auto-reembolsan.",
     ),
 }
 
@@ -170,6 +182,18 @@ def estimate_cost(
         "cover": round(cover_cost, 3),
         "total_usd": round(total, 3),
     }
+
+
+def resolve_video_provider(video_model: str) -> str:
+    """Return 'higgsfield' or 'replicate' for the given video_model key."""
+    spec = VIDEO_MODELS.get(video_model)
+    return spec.provider if spec else "replicate"
+
+
+def resolve_higgsfield_jst(video_model: str) -> str:
+    """Return the Higgsfield job_set_type for the given video_model key."""
+    spec = VIDEO_MODELS.get(video_model)
+    return spec.higgsfield_jst if spec else ""
 
 
 def resolve_replicate_video_id(video_model: str) -> str:

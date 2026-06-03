@@ -96,3 +96,13 @@ def test_estimate_cost_seedance_2_more_expensive_than_1():
     cost_1 = estimate_cost(scene_count=3, video_model="seedance-1-pro")
     cost_2 = estimate_cost(scene_count=3, video_model="seedance-2-pro")
     assert cost_2["video_clips"] > cost_1["video_clips"]
+
+
+# ---------- Provider routing ----------
+
+def test_provider_routing():
+    from model_router import resolve_video_provider, resolve_higgsfield_jst
+    assert resolve_video_provider("higgsfield-seedance-2") == "higgsfield"
+    assert resolve_video_provider("seedance-2-pro") == "replicate"
+    assert resolve_video_provider("seedance-1-pro") == "replicate"
+    assert resolve_higgsfield_jst("higgsfield-seedance-2") == "seedance_2_0"
