@@ -426,6 +426,8 @@ class ScriptWriter:
             logger.error(f"Script JSON parse failed: {e}\nRaw: {text[:500]}")
             raise
 
+        _normalize_scenes(scenes)
+
         # Validate that Claude produced the expected number of scenes.
         actual = len([k for k in scenes if k.startswith("escena_")])
         if actual != self.scene_count:

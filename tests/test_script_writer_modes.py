@@ -169,6 +169,16 @@ def test_hybrid_reportage_5_scenes():
     assert len(script.scenes) == n
 
 
+def test_write_normalizes_scenes_adds_on_screen_text():
+    # Claude devuelve solo 4 claves, sin on_screen_text
+    scenes = _build_scenes(3)
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3, narrative_mode="anchor_camera")
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+    assert "on_screen_text" in script.scenes["escena_1"]
+    assert isinstance(script.scenes["escena_1"]["duration_seconds"], int)
+
+
 # ---------- Scene count mismatch warning ----------
 
 def test_scene_count_mismatch_logs_warning(caplog):
