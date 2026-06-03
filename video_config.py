@@ -81,6 +81,9 @@ class VideoConfig:
     quality_preset: str = ""               # "high_quality" | "" (reserved for future checks)
     applied_preset: str = ""               # ID of the preset used, for auditability
 
+    # ---- Virality gate ----
+    virality_min_score: int = 65          # mínimo para band "borderline" → done; <65 → needs_review
+
     # ---- Internal (derived / set by validate_and_fix) ----
     _video_aspect_ratio: str = field(default="", init=False, repr=False)
 
@@ -166,6 +169,7 @@ class VideoConfig:
             require_manual_approval=bool(opts.get("require_manual_approval", False)),
             quality_preset=opts.get("quality_preset", ""),
             applied_preset=opts.get("applied_preset", ""),
+            virality_min_score=int(opts.get("virality_min_score", 65)),
         )
 
 

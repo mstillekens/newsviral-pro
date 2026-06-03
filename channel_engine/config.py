@@ -77,6 +77,7 @@ class ExportConfig(BaseModel):
     true_peak_dbtp: float = -1.5
     formats: List[str] = Field(default_factory=lambda: ["mp4_1080p"])
     max_per_video_usd: float = 2.00
+    virality_min_score: int = 65
 
 
 # ── Config principal ─────────────────────────────────────────────────────────
@@ -186,6 +187,7 @@ class ChannelConfig(BaseModel):
             "duration_target_s": self.pipeline.duration_target_s,
             "lufs_target": self.export.lufs_target,
             "pexels_first": self.pipeline.pexels_first,
+            "virality_min_score": self.export.virality_min_score,
         }
 
     @property

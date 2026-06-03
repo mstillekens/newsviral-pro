@@ -341,6 +341,8 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 )
             if _kw.get("video_model") and not opts.get("video_model"):
                 cfg.video_model = _kw["video_model"]
+            if _kw.get("virality_min_score") and not opts.get("virality_min_score"):
+                cfg.virality_min_score = _kw["virality_min_score"]
             logger.info(f"✅ ChannelConfig aplicado: {_channel_id} → modo={cfg.narrative_mode} estilo={cfg.style}")
         except Exception as _ce:
             logger.warning(f"ChannelConfig '{_channel_id}' no pudo cargarse: {_ce} — usando cfg por defecto")
@@ -692,6 +694,8 @@ async def run_pipeline_phase_a(job_id: str, item_dict: Dict[str, Any]) -> None:
                 )
             if _kw.get("video_model") and not opts.get("video_model"):
                 cfg.video_model = _kw["video_model"]
+            if _kw.get("virality_min_score") and not opts.get("virality_min_score"):
+                cfg.virality_min_score = _kw["virality_min_score"]
             logger.info(f"✅ [PhaseA] ChannelConfig: {_ch_id} → modo={cfg.narrative_mode} estilo={cfg.style}")
         except Exception as _ce:
             logger.warning(f"[PhaseA] ChannelConfig '{_ch_id}' falló: {_ce}")
