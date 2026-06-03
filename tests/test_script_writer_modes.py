@@ -237,6 +237,17 @@ def test_high_credibility_allows_absolute_language():
     assert "confirmado" in sys_high.lower()
 
 
+def test_credible_source_enables_absolute_language_end_to_end():
+    """Punta a punta: una fuente creíble (vía credibility_for_item, lo que el
+    dispatch pone en item_dict['_credibility']) habilita lenguaje absoluto."""
+    from credibility import credibility_for_item
+    cred = credibility_for_item({"url": "https://sipse.com/noticia-cancun"})
+    assert cred >= 0.7
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3)
+    sys_prompt = _capture_system(sw, _build_scenes(3), credibility=cred)
+    assert "confirmado" in sys_prompt.lower()
+
+
 # ---------- Scene count mismatch warning ----------
 
 def test_scene_count_mismatch_logs_warning(caplog):

@@ -1403,7 +1403,8 @@ async def decide(
         # Snapshot the user's current settings so this specific job uses them
         # even if the user toggles them between dispatching and execution.
         current_settings = state.get("settings", {}) or {}
-        item_with_opts = {**item_data, "_options": {
+        from credibility import credibility_for_item
+        item_with_opts = {**item_data, "_credibility": credibility_for_item(item_data), "_options": {
             "style": current_settings.get("style", _env_default_style()),
             "lipsync": current_settings.get("lipsync", _env_flag("WEBAPP_LIPSYNC")),
             "vertical": current_settings.get("vertical", _env_flag("WEBAPP_VERTICAL")),
