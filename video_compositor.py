@@ -88,6 +88,8 @@ class VideoCompositor:
         news_title: str = "",
         news_source: str = "",
         anchor=None,
+        target_lufs: float = -14.0,
+        true_peak: float = -1.5,
     ):
         self.config = config or BrandingConfig(
             colors={
@@ -100,6 +102,8 @@ class VideoCompositor:
         self.news_title = news_title or "Noticias QR"
         self.news_source = news_source or self.style.tagline
         self.anchor = anchor   # AnchorCharacter or None
+        self._lufs = float(target_lufs)
+        self._tp = float(true_peak)
         self.work_dir = Path("video_work")
         self.output_dir = Path("video_output")
         self.work_dir.mkdir(exist_ok=True)
@@ -120,6 +124,9 @@ class VideoCompositor:
             logger.info("✅ FFmpeg & FFprobe found")
         except Exception as e:
             raise RuntimeError(f"FFmpeg not found: {e}. Install: brew install ffmpeg")
+
+    def _loudnorm(self) -> str:
+        return f"loudnorm=I={self._lufs}:TP={self._tp}:LRA=11"
 
     def compose_with_audio(self, elementos: Dict[str, Dict],
                           background_music: Optional[str] = None,
@@ -230,7 +237,7 @@ class VideoCompositor:
                 fade_start = max(0.1, audio_dur - 0.4)
                 audio_filter = (
                     "[1:a]aresample=48000,"
-                    "loudnorm=I=-14:TP=-1.0:LRA=11,"
+                    f"{self._loudnorm()},"
                     f"afade=t=out:st={fade_start:.3f}:d=0.4,"
                     "adelay=300|300,apad[aout]"
                 )
@@ -540,7 +547,7 @@ class VideoCompositor:
         cmd = [
             FFMPEG_BIN, "-y",
             "-i", audio_path,
-            "-af", "loudnorm=I=-14:TP=-1.0:LRA=11",
+            "-af", self._loudnorm(),
             output_path
         ]
 
@@ -618,7 +625,7 @@ class VideoCompositor:
             fade_start = max(0.1, dur_s - 0.6)
             af_chain_parts.append(f"afade=t=out:st={fade_start:.3f}:d=0.6")
         # Always apply loudnorm at export for consistency.
-        af_chain_parts.append("loudnorm=I=-14:TP=-1.0:LRA=11")
+        af_chain_parts.append(self._loudnorm())
         af_chain = ",".join(af_chain_parts)
 
         cmd = [

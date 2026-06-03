@@ -73,7 +73,7 @@ class VideoConfig:
     voice_volume_db: float = 0.0          # narration voice level (dB)
     ducking_enabled: bool = True          # lower music when voice is present
     ducking_reduction_db: float = -10.0   # extra db reduction when ducking
-    target_loudness_lufs: float = -16.0   # EBU R128 target loudness
+    target_loudness_lufs: float = -14.0   # EBU R128 target loudness
     true_peak_db: float = -1.5            # true peak ceiling
 
     # ---- Presets / approval (M14) ----
@@ -161,7 +161,7 @@ class VideoConfig:
             voice_volume_db=float(opts.get("voice_volume_db", 0.0)),
             ducking_enabled=bool(opts.get("ducking_enabled", True)),
             ducking_reduction_db=float(opts.get("ducking_reduction_db", -10.0)),
-            target_loudness_lufs=float(opts.get("target_loudness_lufs", -16.0)),
+            target_loudness_lufs=float(opts.get("target_loudness_lufs", -14.0)),
             true_peak_db=float(opts.get("true_peak_db", -1.5)),
             require_manual_approval=bool(opts.get("require_manual_approval", False)),
             quality_preset=opts.get("quality_preset", ""),

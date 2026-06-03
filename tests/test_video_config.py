@@ -198,5 +198,15 @@ def test_truncate_cover_text_over_limit():
     assert len(result.split()) == 6
 
 
+# ---------- VideoCompositor loudnorm helper ----------
+
+def test_compositor_loudnorm_filter_uses_targets():
+    from video_compositor import VideoCompositor
+    c = VideoCompositor.__new__(VideoCompositor)  # bypass ffmpeg check
+    c._lufs = -14.0
+    c._tp = -1.5
+    assert c._loudnorm() == "loudnorm=I=-14.0:TP=-1.5:LRA=11"
+
+
 def test_truncate_cover_text_empty():
     assert truncate_cover_text("") == ""

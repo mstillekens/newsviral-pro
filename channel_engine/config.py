@@ -74,7 +74,7 @@ class FeaturesConfig(BaseModel):
 
 class ExportConfig(BaseModel):
     lufs_target: int = -14
-    true_peak_dbtp: float = -1.0
+    true_peak_dbtp: float = -1.5
     formats: List[str] = Field(default_factory=lambda: ["mp4_1080p"])
     max_per_video_usd: float = 2.00
 

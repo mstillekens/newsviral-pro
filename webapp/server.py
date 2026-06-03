@@ -476,6 +476,8 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 news_title=item.title,
                 news_source=item.source,
                 anchor=anchor,
+                target_lufs=cfg.target_loudness_lufs,
+                true_peak=cfg.true_peak_db,
             )
             composed = await asyncio.to_thread(compositor.compose_with_audio, elementos)
             result = await asyncio.to_thread(compositor.export_mp4, composed)
@@ -1007,6 +1009,8 @@ async def run_pipeline_phase_b(job_id: str) -> None:
                 news_title=news_title,
                 news_source=news_source,
                 anchor=anchor,
+                target_lufs=cfg.target_loudness_lufs,
+                true_peak=cfg.true_peak_db,
             )
             composed = await asyncio.to_thread(compositor.compose_with_audio, elementos)
             result = await asyncio.to_thread(compositor.export_mp4, composed)
@@ -1970,6 +1974,8 @@ async def _run_recompose(job_id: str) -> None:
                 news_title=job.get("title", ""),
                 news_source=job.get("source", ""),
                 anchor=anchor,
+                target_lufs=cfg.target_loudness_lufs,
+                true_peak=cfg.true_peak_db,
             )
             composed = await asyncio.to_thread(compositor.compose_with_audio, elementos)
             result = await asyncio.to_thread(compositor.export_mp4, composed)
