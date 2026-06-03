@@ -7,6 +7,9 @@ from higgsfield_video import _extract_video_url, animate_still_higgsfield
 
 
 def test_extract_video_url_shapes():
+    # Shape REAL del CLI verificado 2026-06-03: top-level "result_url".
+    assert _extract_video_url({"id": "x", "status": "completed",
+                               "result_url": "http://a/result.mp4"}) == "http://a/result.mp4"
     assert _extract_video_url({"results": {"raw": {"url": "http://a/raw.mp4"}}}) == "http://a/raw.mp4"
     assert _extract_video_url({"results": {"min": {"url": "http://a/min.mp4"}}}) == "http://a/min.mp4"
     assert _extract_video_url({"video_url": "http://a/v.mp4"}) == "http://a/v.mp4"

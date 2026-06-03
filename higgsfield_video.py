@@ -20,9 +20,17 @@ FAILED = "FAILED"
 
 
 def _extract_video_url(job: dict) -> Optional[str]:
-    """Parser defensivo del job del CLI (el shape exacto se confirma en run real)."""
+    """Extrae la URL del video del job del CLI.
+
+    Shape REAL verificado (2026-06-03, `generate create seedance_2_0 --json`):
+    la URL del video está en el campo top-level ``result_url``. Las demás claves
+    quedan como fallback defensivo por si cambia el shape.
+    """
     if not isinstance(job, dict):
         return None
+    ru = job.get("result_url")
+    if isinstance(ru, str) and ru.startswith("http"):
+        return ru
     res = job.get("results") or {}
     if isinstance(res, dict):
         for k in ("raw", "min"):
