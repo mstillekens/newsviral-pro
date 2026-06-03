@@ -471,3 +471,17 @@ def test_kinetic_style_adds_alpha_fadein():
                      style="tiktok_kinetic", font_size=72)
     result = build_drawtext_filter(ov, sz, "/tmp/font.ttf")
     assert "alpha=" in result
+
+
+# ══════════════════════════════════════════════════════════
+# T14 — generate_hook_words word-by-word cumulative (Task 5)
+# ══════════════════════════════════════════════════════════
+
+def test_generate_hook_words_cumulative():
+    from subtitle_generator import generate_hook_words
+    items = generate_hook_words("Playa cerrada en Tulum", "escena_1", 0, 6.0)
+    # 4 palabras → 4 overlays acumulativos con starts crecientes
+    assert len(items) == 4
+    assert items[0].text == "PLAYA"
+    assert items[-1].text == "PLAYA CERRADA EN TULUM"
+    assert items[0].start_time < items[-1].start_time
