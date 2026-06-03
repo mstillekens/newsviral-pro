@@ -169,6 +169,13 @@ def test_hybrid_reportage_5_scenes():
     assert len(script.scenes) == n
 
 
+import script_writer as _sw
+
+def test_system_templates_mention_on_screen_text():
+    for tpl in (_sw._ANCHOR_CAMERA_SYSTEM, _sw._VOICEOVER_ONLY_SYSTEM, _sw._HYBRID_REPORTAGE_SYSTEM):
+        assert "on_screen_text" in tpl
+
+
 def test_scene_template_includes_on_screen_text():
     from script_writer import _build_scene_template
     tpl = _build_scene_template(3, "anchor_camera")

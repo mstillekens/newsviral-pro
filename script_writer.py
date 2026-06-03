@@ -64,6 +64,7 @@ CAMPOS POR ESCENA (obligatorios):
 - imagen_prompt: English. Escenas 1 y {scene_count}: incluye al ancla con descripción visual completa. Escenas medias: describe el evento sin el ancla. Termina SIEMPRE con: "{style_flux_suffix}".
 - motion_prompt: English. Ancla (esc. 1/{scene_count}): "anchor talking to camera, subtle natural gestures, slight forward lean, eye contact". Medias: movimiento del evento. Termina con: "{style_seedance_suffix}".
 - audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Primera persona del ancla. Escena {scene_count}: TERMINA con la frase signature.
+- on_screen_text: ESPAÑOL, MAYÚSCULAS, ≤7 palabras. Escena 1 = GANCHO con cifra/lugar/pregunta; demás escenas refuerzan o quedan vacías.
 - emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
 
 DESCRIPCIÓN VISUAL DEL ANCLA (para FLUX en escenas 1 y {scene_count}):
@@ -99,6 +100,7 @@ CAMPOS POR ESCENA:
 - imagen_prompt: English. Describe la escena visual del evento/tema. SIN presentador. Termina con: "{style_flux_suffix}".
 - motion_prompt: English. Movimiento de la escena documental. Termina con: "{style_seedance_suffix}".
 - audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Narración en off.
+- on_screen_text: ESPAÑOL, MAYÚSCULAS, ≤7 palabras. Escena 1 = GANCHO con cifra/lugar/pregunta; demás escenas refuerzan o quedan vacías.
 - emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
 
 SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
@@ -134,6 +136,7 @@ CAMPOS POR ESCENA:
 - imagen_prompt: English. Termina con: "{style_flux_suffix}".
 - motion_prompt: English. Termina con: "{style_seedance_suffix}".
 - audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s).
+- on_screen_text: ESPAÑOL, MAYÚSCULAS, ≤7 palabras. Escena 1 = GANCHO con cifra/lugar/pregunta; demás escenas refuerzan o quedan vacías.
 - emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
 
 SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
