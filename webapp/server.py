@@ -985,13 +985,14 @@ async def run_pipeline_phase_b(job_id: str) -> None:
 
             cover_params = None
             if cfg.generate_cover and style_obj:
+                from cover_text import cover_text_from_scenes
                 cover_params = {
                     "news_title": news_title,
                     "anchor": anchor,
                     "style": style_obj,
                     "narrative_mode": cfg.narrative_mode,
                     "brand_style": brand_style_obj,
-                    "cover_text": news_title[:60],
+                    "cover_text": cover_text_from_scenes(scenes_raw, news_title),
                     "filename": f"cover_{job_id}.jpg",
                     "ffmpeg_bin": __import__("video_compositor").FFMPEG_BIN,
                 }
