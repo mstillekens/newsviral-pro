@@ -65,6 +65,20 @@ class BrandingConfig:
         return BrandStyle(**kwargs)
 
 
+def _still_scene_filter(v_in: int, idx: int, dur: float, width: int, height: int, fps: int) -> str:
+    """Filtro por-escena para un still: scale 2x + zoompan push lento + pad → [vidx].
+
+    Reusa la expresión de _render_ken_burns para que ningún frame quede estático.
+    """
+    frames = max(1, int(dur * fps))
+    return (
+        f"[{v_in}:v]scale={width*2}:{height*2}:flags=lanczos,"
+        f"zoompan=z='min(zoom+0.0008,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"d={frames}:s={width}x{height}:fps={fps},"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]"
+    )
+
+
 class VideoCompositor:
     """Compose video from images and audio using FFmpeg"""
 
@@ -306,8 +320,7 @@ class VideoCompositor:
             v_in = idx * 2
             a_in = idx * 2 + 1
             filter_parts.append(
-                f"[{v_in}:v]scale={self.style.width}:{self.style.height}:force_original_aspect_ratio=decrease,"
-                f"pad={self.style.width}:{self.style.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={self.style.fps}[v{idx}]"
+                _still_scene_filter(v_in, idx, scenes[idx][2], self.style.width, self.style.height, self.style.fps)
             )
             concat_inputs.append(f"[v{idx}][{a_in}:a]")
         filter_parts.append(
