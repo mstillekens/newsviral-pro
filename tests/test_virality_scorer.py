@@ -56,10 +56,15 @@ from unittest.mock import patch, MagicMock
 
 def test_brain_activity_parses_json():
     from virality_scorer import run_brain_activity
-    fake = MagicMock(returncode=0, stdout='[{"overall_score":62,"peak_hook":{"second":1,"pct":48},"sustain":80}]', stderr="")
+    # Shape REAL del CLI: scores en params.analysis.scores; report en result_url.
+    real = ('[{"id":"j","status":"completed","result_url":"http://r/report",'
+            '"params":{"analysis":{"scores":{"overall_score":62,"hook_score":48,'
+            '"sustain":80,"peak_second":1,"viral_potential":55}}}}]')
+    fake = MagicMock(returncode=0, stdout=real, stderr="")
     with patch("virality_scorer.subprocess.run", return_value=fake):
         out = run_brain_activity("/tmp/x.mp4")
-    assert out and out["overall"] == 62 and out["sustain"] == 80
+    assert out and out["overall"] == 62 and out["hook"] == 48 and out["sustain"] == 80
+    assert out["report_url"] == "http://r/report"
 
 
 def test_brain_activity_degrades_gracefully_when_cli_missing():
@@ -94,7 +99,7 @@ def test_finalize_borderline_runs_brain_and_promotes():
     from virality_scorer import finalize_virality, ViralityReport
     r = ViralityReport(score=72, band="borderline")
     with patch("virality_scorer.run_brain_activity",
-               return_value={"overall": 60, "peak_hook_pct": 45, "peak_hook_s": 1, "sustain": 80}):
+               return_value={"overall": 60, "hook": 45, "sustain": 80}):
         status, rep = finalize_virality(r, "/tmp/x.mp4")
     assert status == "done" and rep.brain_activity is not None
 
@@ -103,7 +108,7 @@ def test_finalize_borderline_needs_review_when_brain_weak():
     from virality_scorer import finalize_virality, ViralityReport
     r = ViralityReport(score=70, band="borderline")
     with patch("virality_scorer.run_brain_activity",
-               return_value={"overall": 30, "peak_hook_pct": 10, "peak_hook_s": 3, "sustain": 40}):
+               return_value={"overall": 30, "hook": 10, "sustain": 40}):
         status, _ = finalize_virality(r, "/tmp/x.mp4")
     assert status == "needs_review"
 

@@ -118,15 +118,18 @@ def run_brain_activity(video_path: str, timeout_s: int = 600) -> Optional[dict]:
     try:
         data = json.loads(proc.stdout)
         job = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
-        peak = job.get("peak_hook") or {}
+        # Shape REAL verificado (2026-06-03, `generate create brain_activity --json`):
+        # los scores 0-100 viven en job["params"]["analysis"]["scores"].
+        scores = (((job.get("params") or {}).get("analysis") or {}).get("scores")) or {}
         return {
-            "overall": job.get("overall_score") or job.get("overall"),
-            "peak_hook_pct": peak.get("pct"),
-            "peak_hook_s": peak.get("second"),
-            "sustain": job.get("sustain"),
-            "report_url": job.get("report_url"),
+            "overall": scores.get("overall_score"),
+            "hook": scores.get("hook_score"),
+            "peak_second": scores.get("peak_second"),
+            "sustain": scores.get("sustain"),
+            "viral_potential": scores.get("viral_potential"),
+            "report_url": job.get("result_url"),
         }
-    except (json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError) as e:
         logger.warning(f"brain_activity output no parseable: {e}")
         return None
 
@@ -138,7 +141,7 @@ def finalize_virality(report: "ViralityReport", video_path: str, min_score: int 
     - band publish → done.
     - band regenerate → needs_review.
     - band borderline → corre brain_activity (2ª opinión) y promueve a done solo si
-      overall>=50 y el peak_hook cae en seg 0-1 con pct>=40; si no, needs_review.
+      overall_score>=50 y hook_score>=40 (ambos 0-100); si no, needs_review.
     Devuelve (status, report_actualizado_con_brain_activity).
     """
     if report.gate_failures:
@@ -154,5 +157,5 @@ def finalize_virality(report: "ViralityReport", video_path: str, min_score: int 
         # sin señal neuronal: el score local borderline manda → needs_review (lado seguro)
         return "needs_review", report
     ok_overall = (brain.get("overall") or 0) >= 50
-    ok_hook = (brain.get("peak_hook_s") in (0, 1)) and ((brain.get("peak_hook_pct") or 0) >= 40)
+    ok_hook = (brain.get("hook") or 0) >= 40
     return ("done", report) if (ok_overall and ok_hook) else ("needs_review", report)
