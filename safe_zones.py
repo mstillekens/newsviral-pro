@@ -106,3 +106,11 @@ def get_safe_zone(
         canvas_width=canvas_width,
         canvas_height=canvas_height,
     )
+
+
+def violates_safe_zone(y: int, font_size: int, line_count: int, sz: "SafeZone") -> bool:
+    """True si un bloque de texto en `y` pisa la zona UI superior o inferior."""
+    text_block_h = font_size * line_count + 10
+    top_limit = sz.top_margin
+    bottom_limit = sz.canvas_height - sz.bottom_margin
+    return y < top_limit or (y + text_block_h) > bottom_limit

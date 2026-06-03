@@ -485,3 +485,16 @@ def test_generate_hook_words_cumulative():
     assert items[0].text == "PLAYA"
     assert items[-1].text == "PLAYA CERRADA EN TULUM"
     assert items[0].start_time < items[-1].start_time
+
+
+# ══════════════════════════════════════════════════════════
+# T15 — violates_safe_zone helper (Task 7)
+# ══════════════════════════════════════════════════════════
+
+def test_violates_safe_zone():
+    from safe_zones import get_safe_zone, violates_safe_zone
+    sz = get_safe_zone("tiktok", "9:16", 1080, 1920)
+    # y dentro de banda segura → False
+    assert violates_safe_zone(y=int(1920*0.55), font_size=64, line_count=1, sz=sz) is False
+    # y pegado al fondo (zona caption) → True
+    assert violates_safe_zone(y=1900, font_size=64, line_count=1, sz=sz) is True
