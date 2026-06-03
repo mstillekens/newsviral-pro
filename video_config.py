@@ -258,7 +258,7 @@ VALIDATION_RULES: List[Callable[[VideoConfig], ValidationResult]] = [
     # video_model validation
     _rule(
         "video_model_known",
-        lambda c: c.video_model not in ("seedance-1-pro", "seedance-2-pro", "veo-3-lite", "disabled"),
+        lambda c: c.video_model not in VIDEO_MODELS,
         "auto_fix",
         "video_model desconocido; usando seedance-2-pro.",
         lambda c: setattr(c, "video_model", "seedance-2-pro"),
