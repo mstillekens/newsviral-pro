@@ -1317,6 +1317,7 @@ async def index(request: Request, _: None = Depends(require_auth)):
         "video_models": [
             ("seedance-2-pro", "Seedance 2.0 Pro (~$0.40/escena)"),
             ("seedance-1-pro", "Seedance 1 Pro (~$0.25/escena)"),
+            ("higgsfield-seedance-2", "Higgsfield Seedance 2.0 (vía CLI · fallos auto-reembolsan)"),
             ("veo-3-lite", "Veo 3.1 lite (~$0.50/escena) [experimental]"),
             ("disabled", "Sin video — solo imágenes (~$0.02/escena)"),
         ],
@@ -1363,7 +1364,7 @@ async def update_settings(
             "vertical": vertical == "on",
             "narrative_mode": narrative_mode,
             "scene_count": n_scenes,
-            "video_model": video_model if video_model in ("seedance-2-pro", "seedance-1-pro", "veo-3-lite", "disabled") else "seedance-2-pro",
+            "video_model": video_model if video_model in ("seedance-2-pro", "seedance-1-pro", "veo-3-lite", "higgsfield-seedance-2", "disabled") else "seedance-2-pro",
             "voice_model": voice_model if voice_model in ("minimax", "xtts-v2") else "minimax",
             "xtts_language": xtts_language if xtts_language else "es",
             "xtts_cleanup_voice": xtts_cleanup_voice == "on",
