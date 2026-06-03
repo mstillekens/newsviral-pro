@@ -169,6 +169,27 @@ def test_hybrid_reportage_5_scenes():
     assert len(script.scenes) == n
 
 
+def test_classify_news_type():
+    from script_writer import classify_news_type
+    def it(title):
+        return NewsItem(title=title, url="u", source="", published_at="", snippet="", body="", region_hits=[])
+    assert classify_news_type(it("Clausuran 37 hoteles en Cancún")) == "breaking"
+    assert classify_news_type(it("¿Por qué subió el predial en Chetumal?")) == "explainer"
+    assert classify_news_type(it("El peso cierra: esto te cuesta más")) == "economica"
+
+
+def test_hook_guidance_in_system_prompt():
+    scenes = _build_scenes(3)
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3, narrative_mode="anchor_camera")
+    captured = {}
+    def _capture(**kw):
+        captured["system"] = kw.get("system", "")
+        return _mock_claude_response(scenes)
+    with patch.object(sw.client.messages, "create", side_effect=_capture):
+        sw.write(_make_item(title="Clausuran 37 hoteles en Cancún"))
+    assert "GANCHO SUGERIDO" in captured["system"]
+
+
 import script_writer as _sw
 
 def test_system_templates_mention_on_screen_text():

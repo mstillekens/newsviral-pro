@@ -47,6 +47,8 @@ ESTRUCTURA OBLIGATORIA ({scene_count} escenas):
 - Escenas 2 a {middle_last}: SIN ANCLA. Son imágenes del evento mismo. El audio narra lo que se ve.
 - Escena {scene_count}: VUELVE EL ANCLA, reaccionando a lo mostrado. Cierra con su frase signature (literal o casi).
 
+{hook_guidance}
+
 PSICOLOGÍA — INTRIGA, NO DRAMA:
 1. SIEMPRE primera persona del ancla ("yo", "veo", "te cuento").
 2. Tiempo presente / presente continuo.
@@ -85,6 +87,8 @@ ESTRUCTURA ({scene_count} escenas de B-roll):
 - Escenas 2 a {middle_last}: desarrollo visual: evidencia, contexto, detalles del evento.
 - Escena {scene_count}: cierre narrativo con la frase signature. Imagen de conclusión o reflexión.
 
+{hook_guidance}
+
 REGLAS:
 1. NINGUNA escena muestra un presentador o ancla hablando a cámara. NO hay ancla en pantalla en ningún momento.
 2. audio_script: narración en off, impersonal o primera persona plural, NO primera persona singular.
@@ -118,6 +122,8 @@ ESTRUCTURA ({scene_count} escenas):
 - Escena 1: ANCLA en cámara presentando el tema con gancho e intriga. El ancla aparece SÓLO en la primera escena y en el cierre.
 - Escenas 2 a {middle_last}: B-ROLL documental del evento. Sin ancla visible. Narración del ancla en off.
 - Escena {scene_count}: ANCLA regresa para cerrar con reflexión + frase signature.
+
+{hook_guidance}
 
 REGLAS:
 1. Escenas 1 y {scene_count}: imagen_prompt incluye al ancla.
@@ -169,6 +175,31 @@ JSON exacto:
 {{
 {scene_template}
 }}"""
+
+
+HOOK_TEMPLATES = {
+    "breaking":   "Esto está pasando AHORA en {lugar}.",
+    "economica":  "Esto te va a costar más en {lugar}.",
+    "explainer":  "¿Por qué {tema} en {lugar}? La respuesta no es la que crees.",
+    "human":      "Vecinos de {lugar} están viviendo esto.",
+}
+
+
+def classify_news_type(item: "NewsItem") -> str:
+    """Classify a news item into one of: breaking, economica, explainer, human."""
+    t = item.title.lower()
+    if any(w in t for w in ("clausuran", "cierran", "detienen", "arrestan", "explotan",
+                             "mueren", "derrumbe", "incendio", "alerta", "emergencia",
+                             "desaparecen", "rescatan", "huracán", "sismo")):
+        return "breaking"
+    if t.startswith("¿") or any(w in t for w in ("por qué", "cómo", "qué significa",
+                                                   "explica", "razón")):
+        return "explainer"
+    if any(w in t for w in ("peso", "predial", "precio", "costo", "tarifa",
+                             "impuesto", "gasolina", "$", "inflación", "alza",
+                             "economía", "dólar")):
+        return "economica"
+    return "human"
 
 
 def _build_scene_template(scene_count: int, mode: str) -> str:
@@ -383,6 +414,15 @@ class ScriptWriter:
             secs_per_scene = 7
 
         middle_last = max(2, self.scene_count - 1)
+
+        _news_type = classify_news_type(item)
+        _hook_tpl = HOOK_TEMPLATES.get(_news_type, HOOK_TEMPLATES["human"])
+        hook_guidance = (
+            f"GANCHO SUGERIDO (tipo={_news_type}): adapta esta plantilla al hecho real "
+            f"para el audio_script y el on_screen_text de la escena 1 → «{_hook_tpl}». "
+            f"Una sola idea, con cifra/lugar/pregunta. No rompas la promesa después."
+        )
+
         system_tpl = _SYSTEM_TEMPLATES[self.narrative_mode]
         system_prompt = system_tpl.format(
             anchor_name=anchor.name,
@@ -397,6 +437,7 @@ class ScriptWriter:
             middle_last=middle_last,
             words_per_scene=words_per_scene,
             secs_per_scene=secs_per_scene,
+            hook_guidance=hook_guidance,
         )
 
         scene_template = _build_scene_template(self.scene_count, self.narrative_mode)
