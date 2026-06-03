@@ -169,6 +169,14 @@ def test_hybrid_reportage_5_scenes():
     assert len(script.scenes) == n
 
 
+def test_scene_template_includes_on_screen_text():
+    from script_writer import _build_scene_template
+    tpl = _build_scene_template(3, "anchor_camera")
+    assert "on_screen_text" in tpl
+    # Escena 1 debe pedir el gancho on-screen
+    assert tpl.count("on_screen_text") == 3
+
+
 def test_write_normalizes_scenes_adds_on_screen_text():
     # Claude devuelve solo 4 claves, sin on_screen_text
     scenes = _build_scenes(3)

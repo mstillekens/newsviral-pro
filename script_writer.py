@@ -203,11 +203,16 @@ def _build_scene_template(scene_count: int, mode: str) -> str:
                 img_hint = "<English; B-roll documentary of event; no anchor; ends with style suffix>"
                 audio_hint = "<Spanish, narración del ancla en off>"
 
+        if i == 1:
+            ost_hint = "<Spanish; GANCHO on-screen, MAYÚSCULAS, ≤7 palabras, con cifra/lugar/pregunta>"
+        else:
+            ost_hint = "<Spanish; texto on-screen, ≤7 palabras, refuerza la escena, o vacío>"
         scenes.append(
             f'  "escena_{i}": {{\n'
             f'    "imagen_prompt": "{img_hint}",\n'
             f'    "motion_prompt": "<English; motion description; ends with style suffix>",\n'
             f'    "audio_script": "{audio_hint}",\n'
+            f'    "on_screen_text": "{ost_hint}",\n'
             f'    "emotion": "<auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent>"\n'
             f'  }}'
         )
