@@ -27,7 +27,8 @@ import replicate
 
 from spend_logger import record as record_spend
 from voice_uploader import resolve_voice_reference
-from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id
+from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id, resolve_video_provider
+from higgsfield_video import animate_still_higgsfield
 from bfl_client import generate_image_bfl, BFL_COST_PER_IMAGE
 from pexels_client import is_generic_scene, search_video, prompt_to_pexels_query
 
@@ -495,6 +496,16 @@ class ReplicateOrchestrator:
                 record_spend("pexels/stock", scene=f"escena_{index+1}")
                 logger.info(f"✅ [VID-{index+1}] Pexels B-roll ({pexels.photographer}) — Seedance no usado")
                 return str(local)
+
+        # Provider Higgsfield (SP3): anima con Seedance 2.0 vía CLI.
+        if resolve_video_provider(self.config.video_model) == "higgsfield":
+            return await animate_still_higgsfield(
+                image_url, motion_prompt, index,
+                duration=self.config.video_duration,
+                aspect_ratio=self.config.video_aspect_ratio,
+                resolution=self.config.video_resolution,
+                output_dir=self.output_dir,
+            )
 
         rl_retries = 0
         attempt = 0
