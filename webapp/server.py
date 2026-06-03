@@ -2060,6 +2060,23 @@ async def _run_recompose(job_id: str) -> None:
             except Exception as ov_exc:
                 logger.warning(f"Recompose {job_id}: overlay render failed (non-fatal): {ov_exc}")
 
+        # ---- Gate de viralidad (recompose) ----
+        from virality_scorer import score_virality, finalize_virality
+        _rc_final_video = recompose_overlays_path or str(archived_path)
+        _rc_scenes_for_vir = (load_state()["jobs"].get(job_id) or {}).get("scenes", {})
+        rc_news_source = job.get("source", "")
+        rc_virality_report = score_virality(
+            _rc_scenes_for_vir,
+            duration_secs=quality_report.duration_secs or 0,
+            has_audio=quality_report.has_audio,
+            news_source=rc_news_source,
+            min_score=getattr(cfg, "virality_min_score", 65),
+        )
+        rc_virality_status, rc_virality_report = await asyncio.to_thread(
+            finalize_virality, rc_virality_report, _rc_final_video,
+            getattr(cfg, "virality_min_score", 65),
+        )
+
         # Bump export version
         current_version = job.get("final_video_version", 1)
         new_version = current_version + 1
@@ -2068,7 +2085,6 @@ async def _run_recompose(job_id: str) -> None:
             j = s["jobs"].get(job_id)
             if not j:
                 return
-            j["status"] = "done"
             j["video_path"] = str(archived_path)
             j["final_video_version"] = new_version
             j["finished"] = datetime.now().isoformat()
@@ -2077,6 +2093,7 @@ async def _run_recompose(job_id: str) -> None:
                 "approved": quality_report.approved_for_export,
                 "blocking_issues": quality_report.blocking_issues,
             }
+            j["virality"] = rc_virality_report.to_dict()
             if recompose_overlays_dicts:
                 j["overlays"] = recompose_overlays_dicts
             if recompose_overlays_path:
@@ -2087,8 +2104,16 @@ async def _run_recompose(job_id: str) -> None:
             if recompose_overlays_path:
                 arts["overlays_video_path"] = recompose_overlays_path
             j["run_artifacts"] = arts
-            _append_event(j, "recompose_done",
-                f"Recomposición completada (v{new_version}) score={quality_report.overall_score}")
+            if rc_virality_status == "needs_review":
+                j["status"] = "needs_review"
+                gf = rc_virality_report.gate_failures
+                reason = "viralidad baja: " + (", ".join(gf) if gf else f"score {rc_virality_report.score}/100")
+                j["needs_review_reason"] = reason
+                _append_event(j, "needs_review", "Requiere revisión: " + reason)
+            else:
+                j["status"] = "done"
+                _append_event(j, "recompose_done",
+                    f"Recomposición completada (v{new_version}) score={quality_report.overall_score} viralidad={rc_virality_report.score}/100")
         update_state(_save_recompose)
 
     except Exception as e:
