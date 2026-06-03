@@ -364,3 +364,10 @@ def validate_and_fix(cfg: VideoConfig) -> VideoConfig:
             # both "auto_fix" and "warn" emit a WARNING
             logger.warning(f"[video_config:{result.rule}] {result.message}")
     return cfg
+
+
+def scene_duration_from_target(target_s: int, scene_count: int) -> int:
+    """Deriva duración por escena de la duración objetivo, con clamps 3–15s."""
+    if scene_count <= 0:
+        return 8
+    return max(3, min(15, round(target_s / scene_count)))

@@ -200,6 +200,16 @@ def test_truncate_cover_text_over_limit():
 
 # ---------- VideoCompositor loudnorm helper ----------
 
+def test_scene_duration_from_target():
+    from video_config import scene_duration_from_target
+    # 25s / 5 escenas = 5s/escena
+    assert scene_duration_from_target(25, 5) == 5
+    # clamp inferior 3s (escenas <3s degradan Seedance)
+    assert scene_duration_from_target(12, 8) == 3
+    # clamp superior 15s
+    assert scene_duration_from_target(90, 3) == 15
+
+
 def test_compositor_loudnorm_filter_uses_targets():
     from video_compositor import VideoCompositor
     c = VideoCompositor.__new__(VideoCompositor)  # bypass ffmpeg check

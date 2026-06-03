@@ -334,6 +334,11 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 cfg.vertical = _kw["vertical"]
             if _kw.get("scenes") and not opts.get("scene_count"):
                 cfg.scene_count = _kw["scenes"]
+            if _kw.get("duration_target_s") and not opts.get("scene_duration_secs"):
+                from video_config import scene_duration_from_target
+                cfg.scene_duration_secs = scene_duration_from_target(
+                    _kw["duration_target_s"], cfg.scene_count
+                )
             if _kw.get("video_model") and not opts.get("video_model"):
                 cfg.video_model = _kw["video_model"]
             logger.info(f"✅ ChannelConfig aplicado: {_channel_id} → modo={cfg.narrative_mode} estilo={cfg.style}")
@@ -679,6 +684,11 @@ async def run_pipeline_phase_a(job_id: str, item_dict: Dict[str, Any]) -> None:
                 cfg.vertical = _kw["vertical"]
             if _kw.get("scenes") and not opts.get("scene_count"):
                 cfg.scene_count = _kw["scenes"]
+            if _kw.get("duration_target_s") and not opts.get("scene_duration_secs"):
+                from video_config import scene_duration_from_target
+                cfg.scene_duration_secs = scene_duration_from_target(
+                    _kw["duration_target_s"], cfg.scene_count
+                )
             if _kw.get("video_model") and not opts.get("video_model"):
                 cfg.video_model = _kw["video_model"]
             logger.info(f"✅ [PhaseA] ChannelConfig: {_ch_id} → modo={cfg.narrative_mode} estilo={cfg.style}")

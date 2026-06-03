@@ -53,7 +53,7 @@ class BrandConfig(BaseModel):
 
 class PipelineConfig(BaseModel):
     scenes: int = Field(default=6, ge=3, le=8)
-    duration_target_s: int = Field(default=60, ge=15, le=90)
+    duration_target_s: int = Field(default=25, ge=15, le=90)
     narrative_mode: Literal[
         "anchor_camera", "voiceover_only", "hybrid_storytelling"
     ] = "anchor_camera"
