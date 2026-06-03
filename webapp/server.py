@@ -1104,6 +1104,22 @@ async def run_pipeline_phase_b(job_id: str) -> None:
 
             cover_path = elementos.get("cover")
 
+            # ---- Gate de viralidad ----
+            from virality_scorer import score_virality, finalize_virality
+            _final_video = music_video_path or overlays_video_path or str(archived)
+            _scenes_for_vir = (load_state()["jobs"].get(job_id) or {}).get("scenes", {})
+            virality_report = score_virality(
+                _scenes_for_vir,
+                duration_secs=quality_report.duration_secs or 0,
+                has_audio=quality_report.has_audio,
+                news_source=news_source,
+                min_score=getattr(cfg, "virality_min_score", 65),
+            )
+            virality_status, virality_report = await asyncio.to_thread(
+                finalize_virality, virality_report, _final_video,
+                getattr(cfg, "virality_min_score", 65),
+            )
+
             def mark_done_b(s):
                 job_entry = s["jobs"][job_id]
                 job_entry["video_path"] = str(archived)
@@ -1120,6 +1136,7 @@ async def run_pipeline_phase_b(job_id: str) -> None:
                     "audio_codec": quality_report.audio_codec,
                     "audio": quality_report.audio,
                 }
+                job_entry["virality"] = virality_report.to_dict()
                 if cover_path:
                     job_entry["cover_path"] = cover_path
                 if job_overlays_dicts:
@@ -1135,16 +1152,20 @@ async def run_pipeline_phase_b(job_id: str) -> None:
                 job_entry["publication_checklist"] = checklist.to_dict()
 
                 uses_test_asset = bool(music_mix_report and music_mix_report.is_test_asset)
-                if cfg.require_manual_approval and uses_test_asset:
+                _vir_block = virality_status == "needs_review"
+                if (cfg.require_manual_approval and uses_test_asset) or _vir_block:
                     job_entry["status"] = "needs_review"
-                    job_entry["needs_review_reason"] = (
-                        "Este video usa música de prueba. Reemplazar antes de publicar."
-                    )
-                    _append_event(job_entry, "needs_review",
-                                  "Requiere revisión: música de prueba activa")
+                    reasons = []
+                    if cfg.require_manual_approval and uses_test_asset:
+                        reasons.append("música de prueba")
+                    if _vir_block:
+                        gf = virality_report.gate_failures
+                        reasons.append("viralidad baja: " + (", ".join(gf) if gf else f"score {virality_report.score}/100"))
+                    job_entry["needs_review_reason"] = "; ".join(reasons)
+                    _append_event(job_entry, "needs_review", "Requiere revisión: " + "; ".join(reasons))
                 else:
                     job_entry["status"] = "done"
-                    _append_event(job_entry, "done", "Video generado exitosamente")
+                    _append_event(job_entry, "done", f"Video generado (viralidad {virality_report.score}/100)")
 
                 arts = job_entry.get("run_artifacts", {})
                 arts["final_video_path"] = str(archived)
