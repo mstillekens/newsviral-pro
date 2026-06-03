@@ -271,6 +271,7 @@ def build_scenes_from_script(
             visual_prompt=scene_data.get("imagen_prompt", ""),
             motion_prompt=scene_data.get("motion_prompt", ""),
             voiceover_text=scene_data.get("audio_script", ""),
+            on_screen_text=scene_data.get("on_screen_text", ""),
             emotion=scene_data.get("emotion", "neutral"),
             visual_requirements=_visual_requirements_for(scene_type, narrative_mode, vertical),
         )

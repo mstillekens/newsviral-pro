@@ -136,3 +136,16 @@ def test_scenes_state_dict_keys_are_scene_ids():
     scenes = build_scenes_from_script(_make_scenes(4))
     d = scenes_to_state_dict(scenes)
     assert set(d.keys()) == {"escena_1", "escena_2", "escena_3", "escena_4"}
+
+
+def test_build_scenes_maps_on_screen_text():
+    from scene_model import build_scenes_from_script
+    scenes = {
+        "escena_1": {
+            "imagen_prompt": "x", "motion_prompt": "y",
+            "audio_script": "z", "emotion": "neutral",
+            "on_screen_text": "PLAYA CERRADA EN TULUM",
+        }
+    }
+    states = build_scenes_from_script(scenes, narrative_mode="voiceover_only")
+    assert states[0].on_screen_text == "PLAYA CERRADA EN TULUM"
