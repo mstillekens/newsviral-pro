@@ -215,6 +215,28 @@ def test_write_normalizes_scenes_adds_on_screen_text():
     assert isinstance(script.scenes["escena_1"]["duration_seconds"], int)
 
 
+def _capture_system(sw, scenes, **write_kwargs):
+    cap = {}
+    def _c(**kw):
+        cap["system"] = kw.get("system", "")
+        return _mock_claude_response(scenes)
+    with patch.object(sw.client.messages, "create", side_effect=_c):
+        sw.write(_make_item(), **write_kwargs)
+    return cap["system"]
+
+
+def test_low_credibility_forces_tentative_language():
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3)
+    sys_low = _capture_system(sw, _build_scenes(3), credibility=0.3)
+    assert "tentativo" in sys_low.lower() or "reportan que" in sys_low.lower()
+
+
+def test_high_credibility_allows_absolute_language():
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3)
+    sys_high = _capture_system(sw, _build_scenes(3), credibility=0.9)
+    assert "confirmado" in sys_high.lower()
+
+
 # ---------- Scene count mismatch warning ----------
 
 def test_scene_count_mismatch_logs_warning(caplog):

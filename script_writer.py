@@ -58,6 +58,7 @@ PSICOLOGÍA — INTRIGA, NO DRAMA:
 6. PLANTA preguntas abiertas. ESCONDE detalles deliberadamente.
 7. Slang chilango ñero permitido: "ojo", "fíjate", "mira nomás", "aquí entre nos", "no manches", "ándale".
 8. CADA ESCENA con apertura sintáctica DISTINTA.
+{credibility_rule}
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
@@ -96,6 +97,7 @@ REGLAS:
 4. Tiempo presente. Tono periodístico documental.
 5. PROHIBIDO inventar hechos.
 6. Formato vertical 9:16 — todas las imágenes en portrait.
+{credibility_rule}
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
@@ -131,6 +133,7 @@ REGLAS:
 3. En escenas medias, audio_script puede usar "vemos", "esto es", narración en tercera persona.
 4. PROHIBIDO inventar hechos.
 5. Slang chilango en voz del ancla.
+{credibility_rule}
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
@@ -377,6 +380,7 @@ class ScriptWriter:
         mode: Optional[str] = None,
         num_scenes: Optional[int] = None,
         target_duration_s: Optional[int] = None,
+        credibility: Optional[float] = None,
     ) -> Script:
         """Write a script.
 
@@ -423,6 +427,17 @@ class ScriptWriter:
             f"Una sola idea, con cifra/lugar/pregunta. No rompas la promesa después."
         )
 
+        if credibility is not None and credibility >= 0.7:
+            credibility_rule = (
+                "CREDIBILIDAD ALTA: puedes usar lenguaje absoluto verificado "
+                "(\"CONFIRMADO\", \"CLAUSURA\") siempre que el hecho esté en la fuente."
+            )
+        else:
+            credibility_rule = (
+                "CREDIBILIDAD NO VERIFICADA: usa lenguaje tentativo (\"Reportan que…\", "
+                "\"Versiones apuntan a…\"). PROHIBIDO afirmar como absoluto (\"CONFIRMADO\")."
+            )
+
         system_tpl = _SYSTEM_TEMPLATES[self.narrative_mode]
         system_prompt = system_tpl.format(
             anchor_name=anchor.name,
@@ -438,6 +453,7 @@ class ScriptWriter:
             words_per_scene=words_per_scene,
             secs_per_scene=secs_per_scene,
             hook_guidance=hook_guidance,
+            credibility_rule=credibility_rule,
         )
 
         scene_template = _build_scene_template(self.scene_count, self.narrative_mode)

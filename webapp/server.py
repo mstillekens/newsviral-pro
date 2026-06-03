@@ -368,7 +368,10 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 scene_count=cfg.scene_count,
                 narrative_mode=cfg.narrative_mode,
             )
-            script = await asyncio.to_thread(writer.write, item, anchor)
+            _cred = item_dict.get("_credibility")
+            script = await asyncio.to_thread(
+                lambda: writer.write(item, anchor, credibility=_cred)
+            )
 
             # Persist script artifact
             script_path = artifacts_dir / "script.json"
@@ -706,7 +709,10 @@ async def run_pipeline_phase_a(job_id: str, item_dict: Dict[str, Any]) -> None:
                 scene_count=cfg.scene_count,
                 narrative_mode=cfg.narrative_mode,
             )
-            script = await asyncio.to_thread(writer.write, item, anchor)
+            _cred = item_dict.get("_credibility")
+            script = await asyncio.to_thread(
+                lambda: writer.write(item, anchor, credibility=_cred)
+            )
 
             script_path = artifacts_dir / "script.json"
             script_path.write_text(_json.dumps({
