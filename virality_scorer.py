@@ -68,8 +68,9 @@ def score_virality(scenes: dict, duration_secs: float, has_audio: bool,
         gate_failures.append("sin audio")
     nums = re.findall(r"\d+", hook)
     if nums:
-        # Incluir opener (escena 1 voiceover) + resto del cuerpo
-        body = " ".join((sc.get("voiceover_text") or "") for sc in ordered)
+        # El número del gancho debe SUSTENTARSE en el CUERPO (escenas 2..N), no solo
+        # repetirse en el opener — si solo está en el opener es clickbait sin payoff.
+        body = " ".join((sc.get("voiceover_text") or "") for sc in ordered[1:])
         if not any(n in body for n in nums):
             gate_failures.append(f"promesa-payoff: el número del gancho ({nums[0]}) no reaparece en el cuerpo")
 

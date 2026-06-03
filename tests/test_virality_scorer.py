@@ -2,7 +2,7 @@ from virality_scorer import score_virality, ViralityReport
 
 
 def _scenes(hook="37 NEGOCIOS CERRADOS", opener="37 negocios cerraron hoy en Cancún.",
-            body="La razón te sorprende.", n=3):
+            body="Los 37 comercios bajaron cortinas por la marea roja.", n=3):
     sc = {"escena_1": {"on_screen_text": hook, "voiceover_text": opener}}
     for i in range(2, n + 1):
         sc[f"escena_{i}"] = {"on_screen_text": "", "voiceover_text": body}
@@ -33,9 +33,10 @@ def test_no_audio_fails_gate():
 
 
 def test_promise_payoff_missing_fails_gate():
-    # gancho dice "37" pero el cuerpo nunca lo sustenta (opener tampoco)
-    sc = _scenes(hook="37 NEGOCIOS CERRADOS", opener="Hoy algo grave pasó en la ciudad.",
-                 body="Algo pasó sin números.")
+    # El opener REPITE el "37" (caso realista), pero el CUERPO no lo sustenta → clickbait.
+    # El gate debe fallar escaneando solo escenas 2..N, no el opener.
+    sc = _scenes(hook="37 NEGOCIOS CERRADOS", opener="37 negocios cerraron hoy en Cancún.",
+                 body="Algo pasó sin cifras concretas.")
     r = score_virality(sc, duration_secs=25, has_audio=True, news_source="SIPSE")
     assert any("payoff" in g for g in r.gate_failures)
 
