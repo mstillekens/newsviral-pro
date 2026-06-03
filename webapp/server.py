@@ -455,7 +455,8 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
             # Build cover params if requested
             cover_params = None
             if cfg.generate_cover and style_obj:
-                cover_text = item.title[:60]
+                from cover_text import cover_text_for
+                cover_text = cover_text_for(script, item)
                 cover_params = {
                     "news_title": item.title,
                     "anchor": anchor,
