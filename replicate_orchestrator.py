@@ -27,6 +27,7 @@ import replicate
 
 from spend_logger import record as record_spend
 from voice_uploader import resolve_voice_reference
+from elevenlabs_tts import synthesize_elevenlabs
 from model_router import VIDEO_MODELS, IMAGE_MODELS, resolve_replicate_video_id, resolve_video_provider
 from higgsfield_video import animate_still_higgsfield
 from bfl_client import generate_image_bfl, BFL_COST_PER_IMAGE
@@ -850,9 +851,11 @@ class ReplicateOrchestrator:
     async def _generate_single_audio(
         self, script: str, index: int, voice_params: Dict, emotion: str = "auto"
     ) -> str:
-        """Route TTS to MiniMax or XTTS v2 based on voice_model config."""
+        """Route TTS to MiniMax, XTTS v2, or ElevenLabs based on voice_model config."""
         if self.config.voice_model == "xtts-v2":
             return await self._generate_single_audio_xtts(script, index, voice_params)
+        if self.config.voice_model == "elevenlabs":
+            return await self._generate_single_audio_elevenlabs(script, index, voice_params)
         return await self._generate_single_audio_minimax(script, index, voice_params, emotion)
 
     async def _generate_single_audio_xtts(
@@ -920,6 +923,55 @@ class ReplicateOrchestrator:
                     await asyncio.sleep(min(2 ** attempt, 60))
                 else:
                     raise
+
+    async def _generate_single_audio_elevenlabs(
+        self, script: str, index: int, voice_params: Dict
+    ) -> str:
+        """ElevenLabs TTS via direct API (not Replicate).
+
+        Reads ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID from env.
+        voice_params may override 'voice_id'.
+        Falls back to MiniMax on ANY failure (missing key, billing 401, network)
+        so the pipeline is never blocked.
+        """
+        import os
+
+        api_key = os.environ.get("ELEVENLABS_API_KEY", "")
+        voice_id = voice_params.get("voice_id") or os.environ.get("ELEVENLABS_VOICE_ID", "")
+
+        if not api_key or not voice_id:
+            logger.warning(
+                f"[AUD-{index+1}] ElevenLabs: ELEVENLABS_API_KEY or ELEVENLABS_VOICE_ID "
+                "not set — falling back to MiniMax"
+            )
+            emotion = voice_params.get("emotion", "auto")
+            return await self._generate_single_audio_minimax(script, index, voice_params, emotion)
+
+        logger.info(f"🎙  [AUD-{index+1}] ElevenLabs voice_id={voice_id[:12]}…")
+
+        if self.config.skip_replicate:
+            mock = self.output_dir / f"audio_{index+1}_mock.mp3"
+            mock.touch()
+            return str(mock)
+
+        try:
+            mp3_bytes = await asyncio.to_thread(
+                synthesize_elevenlabs,
+                script[:3000],
+                api_key,
+                voice_id,
+            )
+            out_path = self.output_dir / f"audio_{index+1}.mp3"
+            out_path.write_bytes(mp3_bytes)
+            record_spend("elevenlabs/multilingual_v2", scene=f"escena_{index+1}")
+            logger.info(f"✅ [AUD-{index+1}] ElevenLabs → {out_path}")
+            return str(out_path)
+        except Exception as exc:
+            logger.warning(
+                f"[AUD-{index+1}] ElevenLabs error ({exc!r}) — falling back to MiniMax"
+            )
+            emotion = voice_params.get("emotion", "auto")
+            return await self._generate_single_audio_minimax(script, index, voice_params, emotion)
 
     async def _generate_single_audio_minimax(
         self, script: str, index: int, voice_params: Dict, emotion: str = "auto"
