@@ -232,14 +232,7 @@ VALIDATION_RULES: List[Callable[[VideoConfig], ValidationResult]] = [
         "block",
         "scene_count debe estar entre 3 y 8.",
     ),
-    # ElevenLabs is registered but not implemented — block before any API spend
-    _rule(
-        "elevenlabs_not_implemented",
-        lambda c: c.voice_model == "elevenlabs",
-        "block",
-        "ElevenLabs está registrado pero todavía no está implementado en este pipeline. Usa minimax por ahora.",
-    ),
-    # voice_model validation (runs after elevenlabs block)
+    # voice_model validation
     _rule(
         "voice_model_known",
         lambda c: c.voice_model not in ("minimax", "gemini-tts", "elevenlabs"),

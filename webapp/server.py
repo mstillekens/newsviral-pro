@@ -1365,7 +1365,7 @@ async def update_settings(
             "narrative_mode": narrative_mode,
             "scene_count": n_scenes,
             "video_model": video_model if video_model in ("seedance-2-pro", "seedance-1-pro", "veo-3-lite", "higgsfield-seedance-2", "disabled") else "seedance-2-pro",
-            "voice_model": voice_model if voice_model in ("minimax", "xtts-v2") else "minimax",
+            "voice_model": voice_model if voice_model in ("minimax", "xtts-v2", "elevenlabs") else "minimax",
             "xtts_language": xtts_language if xtts_language else "es",
             "xtts_cleanup_voice": xtts_cleanup_voice == "on",
             "generate_cover": generate_cover != "off",

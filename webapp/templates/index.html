@@ -98,6 +98,7 @@
         <select name="voice_model" id="voice-model-sel">
           <option value="minimax" {% if (current_settings.voice_model|default('minimax')) == 'minimax' %}selected{% endif %}>MiniMax TTS (default)</option>
           <option value="xtts-v2" {% if (current_settings.voice_model|default('minimax')) == 'xtts-v2' %}selected{% endif %}>XTTS v2 — clon de voz propio (~$0.09/escena)</option>
+          <option value="elevenlabs" {% if (current_settings.voice_model|default('minimax')) == 'elevenlabs' %}selected{% endif %}>ElevenLabs (voz pro, español)</option>
         </select>
       </label>
       <div id="xtts-options" style="display:none;padding-left:1rem;border-left:2px solid #9F2241">

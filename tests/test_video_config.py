@@ -52,14 +52,13 @@ def test_video_aspect_ratio_derived_from_vertical():
     assert VideoConfig(vertical=False).video_aspect_ratio == "16:9"
 
 
-# ---------- ElevenLabs block ----------
+# ---------- ElevenLabs (now implemented) ----------
 
-def test_elevenlabs_blocks_validation():
+def test_elevenlabs_passes_validation():
+    # ElevenLabs is now implemented — validate_and_fix must not raise.
     cfg = VideoConfig(voice_model="elevenlabs")
-    with pytest.raises(ValidationError) as exc_info:
-        validate_and_fix(cfg)
-    assert "ElevenLabs" in str(exc_info.value)
-    assert "elevenlabs_not_implemented" in str(exc_info.value)
+    result = validate_and_fix(cfg)
+    assert result.voice_model == "elevenlabs"
 
 
 def test_minimax_passes_validation():
