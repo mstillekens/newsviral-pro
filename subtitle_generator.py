@@ -255,6 +255,46 @@ def generate_source_label(
     )
 
 
+def generate_hook_words(
+    hook_text: str,
+    scene_id: str,
+    scene_index: int,
+    duration_secs: float,
+    style: str = "tiktok_kinetic",
+) -> List[OverlayItem]:
+    """Revela el gancho palabra por palabra (texto acumulado), centrado.
+
+    Cada palabra aparece en orden; el bloque acumulado se mantiene hasta el
+    final de la ventana del gancho (máx 0.4×duración o 3s).
+    """
+    words = (hook_text or "").strip().upper().split()
+    if not words:
+        return []
+
+    window = min(3.0, max(1.5, duration_secs * 0.4))
+    end = window
+    step = window / len(words)
+
+    items = []
+    for i, _ in enumerate(words):
+        start = round(i * step, 3)
+        items.append(OverlayItem(
+            scene_id=scene_id,
+            scene_index=scene_index,
+            type="on_screen_text",
+            text=" ".join(words[: i + 1]),
+            start_time=start,
+            end_time=round(end, 3),
+            position="center",
+            style=style,
+            font_size=72,
+            max_width_pct=0.82,
+            safe_zone=True,
+            background="none",
+        ))
+    return items
+
+
 # ── Full job overlay generation ───────────────────────────────────────────────
 
 def generate_overlays_for_job(
@@ -298,15 +338,20 @@ def generate_overlays_for_job(
 
         # On-screen text
         if scene.on_screen_text:
-            ost = generate_on_screen_text_overlay(
-                scene.on_screen_text,
-                scene.scene_id,
-                scene.scene_index,
-                duration,
-                has_subtitles=bool(subtitles),
-            )
-            if ost:
-                all_overlays.append(ost)
+            if scene.scene_index == 0:
+                all_overlays.extend(
+                    generate_hook_words(scene.on_screen_text, scene.scene_id, scene.scene_index, duration)
+                )
+            else:
+                ost = generate_on_screen_text_overlay(
+                    scene.on_screen_text,
+                    scene.scene_id,
+                    scene.scene_index,
+                    duration,
+                    has_subtitles=bool(subtitles),
+                )
+                if ost:
+                    all_overlays.append(ost)
 
     # Source label (first scene)
     if show_source_label and source_label_text and scene_items:

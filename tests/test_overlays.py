@@ -454,3 +454,47 @@ def test_video_config_overlay_fields_persist():
     assert cfg2.source_label_text == "El Universal"
     assert cfg2.cta_text == "Síguenos"
     assert cfg2.render_overlays is True
+
+
+# ══════════════════════════════════════════════════════════
+# T13 — tiktok_kinetic style + alpha fade-in (Task 4)
+# ══════════════════════════════════════════════════════════
+
+def test_kinetic_style_adds_alpha_fadein():
+    from overlay_renderer import build_drawtext_filter, OVERLAY_STYLES
+    from overlay_model import OverlayItem
+    from safe_zones import get_safe_zone
+    assert "tiktok_kinetic" in OVERLAY_STYLES
+    sz = get_safe_zone("tiktok", "9:16", 1080, 1920)
+    ov = OverlayItem(scene_id="escena_1", scene_index=0, text="Gancho",
+                     start_time=0.0, end_time=2.0, position="center",
+                     style="tiktok_kinetic", font_size=72)
+    result = build_drawtext_filter(ov, sz, "/tmp/font.ttf")
+    assert "alpha=" in result
+
+
+# ══════════════════════════════════════════════════════════
+# T14 — generate_hook_words word-by-word cumulative (Task 5)
+# ══════════════════════════════════════════════════════════
+
+def test_generate_hook_words_cumulative():
+    from subtitle_generator import generate_hook_words
+    items = generate_hook_words("Playa cerrada en Tulum", "escena_1", 0, 6.0)
+    # 4 palabras → 4 overlays acumulativos con starts crecientes
+    assert len(items) == 4
+    assert items[0].text == "PLAYA"
+    assert items[-1].text == "PLAYA CERRADA EN TULUM"
+    assert items[0].start_time < items[-1].start_time
+
+
+# ══════════════════════════════════════════════════════════
+# T15 — violates_safe_zone helper (Task 7)
+# ══════════════════════════════════════════════════════════
+
+def test_violates_safe_zone():
+    from safe_zones import get_safe_zone, violates_safe_zone
+    sz = get_safe_zone("tiktok", "9:16", 1080, 1920)
+    # y dentro de banda segura → False
+    assert violates_safe_zone(y=int(1920*0.55), font_size=64, line_count=1, sz=sz) is False
+    # y pegado al fondo (zona caption) → True
+    assert violates_safe_zone(y=1900, font_size=64, line_count=1, sz=sz) is True

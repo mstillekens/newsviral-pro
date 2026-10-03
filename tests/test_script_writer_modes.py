@@ -169,6 +169,85 @@ def test_hybrid_reportage_5_scenes():
     assert len(script.scenes) == n
 
 
+def test_classify_news_type():
+    from script_writer import classify_news_type
+    def it(title):
+        return NewsItem(title=title, url="u", source="", published_at="", snippet="", body="", region_hits=[])
+    assert classify_news_type(it("Clausuran 37 hoteles en Cancún")) == "breaking"
+    assert classify_news_type(it("¿Por qué subió el predial en Chetumal?")) == "explainer"
+    assert classify_news_type(it("El peso cierra: esto te cuesta más")) == "economica"
+
+
+def test_hook_guidance_in_system_prompt():
+    scenes = _build_scenes(3)
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3, narrative_mode="anchor_camera")
+    captured = {}
+    def _capture(**kw):
+        captured["system"] = kw.get("system", "")
+        return _mock_claude_response(scenes)
+    with patch.object(sw.client.messages, "create", side_effect=_capture):
+        sw.write(_make_item(title="Clausuran 37 hoteles en Cancún"))
+    assert "GANCHO SUGERIDO" in captured["system"]
+
+
+import script_writer as _sw
+
+def test_system_templates_mention_on_screen_text():
+    for tpl in (_sw._ANCHOR_CAMERA_SYSTEM, _sw._VOICEOVER_ONLY_SYSTEM, _sw._HYBRID_REPORTAGE_SYSTEM):
+        assert "on_screen_text" in tpl
+
+
+def test_scene_template_includes_on_screen_text():
+    from script_writer import _build_scene_template
+    tpl = _build_scene_template(3, "anchor_camera")
+    assert "on_screen_text" in tpl
+    # Escena 1 debe pedir el gancho on-screen
+    assert tpl.count("on_screen_text") == 3
+
+
+def test_write_normalizes_scenes_adds_on_screen_text():
+    # Claude devuelve solo 4 claves, sin on_screen_text
+    scenes = _build_scenes(3)
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3, narrative_mode="anchor_camera")
+    with patch.object(sw.client.messages, "create", return_value=_mock_claude_response(scenes)):
+        script = sw.write(_make_item())
+    assert "on_screen_text" in script.scenes["escena_1"]
+    assert isinstance(script.scenes["escena_1"]["duration_seconds"], int)
+
+
+def _capture_system(sw, scenes, **write_kwargs):
+    cap = {}
+    def _c(**kw):
+        cap["system"] = kw.get("system", "")
+        return _mock_claude_response(scenes)
+    with patch.object(sw.client.messages, "create", side_effect=_c):
+        sw.write(_make_item(), **write_kwargs)
+    return cap["system"]
+
+
+def test_low_credibility_forces_tentative_language():
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3)
+    sys_low = _capture_system(sw, _build_scenes(3), credibility=0.3)
+    assert "tentativo" in sys_low.lower() or "reportan que" in sys_low.lower()
+
+
+def test_high_credibility_allows_absolute_language():
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3)
+    sys_high = _capture_system(sw, _build_scenes(3), credibility=0.9)
+    assert "confirmado" in sys_high.lower()
+
+
+def test_credible_source_enables_absolute_language_end_to_end():
+    """Punta a punta: una fuente creíble (vía credibility_for_item, lo que el
+    dispatch pone en item_dict['_credibility']) habilita lenguaje absoluto."""
+    from credibility import credibility_for_item
+    cred = credibility_for_item({"url": "https://sipse.com/noticia-cancun"})
+    assert cred >= 0.7
+    sw = ScriptWriter(api_key=_DUMMY_KEY, scene_count=3)
+    sys_prompt = _capture_system(sw, _build_scenes(3), credibility=cred)
+    assert "confirmado" in sys_prompt.lower()
+
+
 # ---------- Scene count mismatch warning ----------
 
 def test_scene_count_mismatch_logs_warning(caplog):

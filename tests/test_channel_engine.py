@@ -154,3 +154,10 @@ def test_get_prompt_returns_none_when_no_template():
     from channel_engine.template_env import get_prompt_for
     result = get_prompt_for("canal_sin_templates", "script_hook", title="Test")
     assert result is None
+
+
+# ── virality_min_score ────────────────────────────────────────────────────────
+
+def test_export_has_virality_min_score_default():
+    from channel_engine.config import ExportConfig
+    assert ExportConfig().virality_min_score == 65

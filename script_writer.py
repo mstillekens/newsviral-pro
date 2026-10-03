@@ -47,6 +47,8 @@ ESTRUCTURA OBLIGATORIA ({scene_count} escenas):
 - Escenas 2 a {middle_last}: SIN ANCLA. Son imágenes del evento mismo. El audio narra lo que se ve.
 - Escena {scene_count}: VUELVE EL ANCLA, reaccionando a lo mostrado. Cierra con su frase signature (literal o casi).
 
+{hook_guidance}
+
 PSICOLOGÍA — INTRIGA, NO DRAMA:
 1. SIEMPRE primera persona del ancla ("yo", "veo", "te cuento").
 2. Tiempo presente / presente continuo.
@@ -56,6 +58,7 @@ PSICOLOGÍA — INTRIGA, NO DRAMA:
 6. PLANTA preguntas abiertas. ESCONDE detalles deliberadamente.
 7. Slang chilango ñero permitido: "ojo", "fíjate", "mira nomás", "aquí entre nos", "no manches", "ándale".
 8. CADA ESCENA con apertura sintáctica DISTINTA.
+{credibility_rule}
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
@@ -64,6 +67,7 @@ CAMPOS POR ESCENA (obligatorios):
 - imagen_prompt: English. Escenas 1 y {scene_count}: incluye al ancla con descripción visual completa. Escenas medias: describe el evento sin el ancla. Termina SIEMPRE con: "{style_flux_suffix}".
 - motion_prompt: English. Ancla (esc. 1/{scene_count}): "anchor talking to camera, subtle natural gestures, slight forward lean, eye contact". Medias: movimiento del evento. Termina con: "{style_seedance_suffix}".
 - audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Primera persona del ancla. Escena {scene_count}: TERMINA con la frase signature.
+- on_screen_text: ESPAÑOL, MAYÚSCULAS, ≤7 palabras. Escena 1 = GANCHO con cifra/lugar/pregunta; demás escenas refuerzan o quedan vacías.
 - emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
 
 DESCRIPCIÓN VISUAL DEL ANCLA (para FLUX en escenas 1 y {scene_count}):
@@ -84,6 +88,8 @@ ESTRUCTURA ({scene_count} escenas de B-roll):
 - Escenas 2 a {middle_last}: desarrollo visual: evidencia, contexto, detalles del evento.
 - Escena {scene_count}: cierre narrativo con la frase signature. Imagen de conclusión o reflexión.
 
+{hook_guidance}
+
 REGLAS:
 1. NINGUNA escena muestra un presentador o ancla hablando a cámara. NO hay ancla en pantalla en ningún momento.
 2. audio_script: narración en off, impersonal o primera persona plural, NO primera persona singular.
@@ -91,6 +97,7 @@ REGLAS:
 4. Tiempo presente. Tono periodístico documental.
 5. PROHIBIDO inventar hechos.
 6. Formato vertical 9:16 — todas las imágenes en portrait.
+{credibility_rule}
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
@@ -99,6 +106,7 @@ CAMPOS POR ESCENA:
 - imagen_prompt: English. Describe la escena visual del evento/tema. SIN presentador. Termina con: "{style_flux_suffix}".
 - motion_prompt: English. Movimiento de la escena documental. Termina con: "{style_seedance_suffix}".
 - audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s). Narración en off.
+- on_screen_text: ESPAÑOL, MAYÚSCULAS, ≤7 palabras. Escena 1 = GANCHO con cifra/lugar/pregunta; demás escenas refuerzan o quedan vacías.
 - emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
 
 SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
@@ -117,12 +125,15 @@ ESTRUCTURA ({scene_count} escenas):
 - Escenas 2 a {middle_last}: B-ROLL documental del evento. Sin ancla visible. Narración del ancla en off.
 - Escena {scene_count}: ANCLA regresa para cerrar con reflexión + frase signature.
 
+{hook_guidance}
+
 REGLAS:
 1. Escenas 1 y {scene_count}: imagen_prompt incluye al ancla.
 2. Escenas medias: imagen_prompt describe el evento, SIN el ancla.
 3. En escenas medias, audio_script puede usar "vemos", "esto es", narración en tercera persona.
 4. PROHIBIDO inventar hechos.
 5. Slang chilango en voz del ancla.
+{credibility_rule}
 
 ESTILO VISUAL ({style_name}):
 {style_desc}
@@ -134,6 +145,7 @@ CAMPOS POR ESCENA:
 - imagen_prompt: English. Termina con: "{style_flux_suffix}".
 - motion_prompt: English. Termina con: "{style_seedance_suffix}".
 - audio_script: ESPAÑOL, {words_per_scene} palabras (~{secs_per_scene}s).
+- on_screen_text: ESPAÑOL, MAYÚSCULAS, ≤7 palabras. Escena 1 = GANCHO con cifra/lugar/pregunta; demás escenas refuerzan o quedan vacías.
 - emotion: uno de auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent.
 
 SALIDA: JSON estricto. Sin markdown. Sin prefijo. Sin comentarios."""
@@ -166,6 +178,31 @@ JSON exacto:
 {{
 {scene_template}
 }}"""
+
+
+HOOK_TEMPLATES = {
+    "breaking":   "Esto está pasando AHORA en {lugar}.",
+    "economica":  "Esto te va a costar más en {lugar}.",
+    "explainer":  "¿Por qué {tema} en {lugar}? La respuesta no es la que crees.",
+    "human":      "Vecinos de {lugar} están viviendo esto.",
+}
+
+
+def classify_news_type(item: "NewsItem") -> str:
+    """Classify a news item into one of: breaking, economica, explainer, human."""
+    t = item.title.lower()
+    if any(w in t for w in ("clausuran", "cierran", "detienen", "arrestan", "explotan",
+                             "mueren", "derrumbe", "incendio", "alerta", "emergencia",
+                             "desaparecen", "rescatan", "huracán", "sismo")):
+        return "breaking"
+    if t.startswith("¿") or any(w in t for w in ("por qué", "cómo", "qué significa",
+                                                   "explica", "razón")):
+        return "explainer"
+    if any(w in t for w in ("peso", "predial", "precio", "costo", "tarifa",
+                             "impuesto", "gasolina", "$", "inflación", "alza",
+                             "economía", "dólar")):
+        return "economica"
+    return "human"
 
 
 def _build_scene_template(scene_count: int, mode: str) -> str:
@@ -203,11 +240,16 @@ def _build_scene_template(scene_count: int, mode: str) -> str:
                 img_hint = "<English; B-roll documentary of event; no anchor; ends with style suffix>"
                 audio_hint = "<Spanish, narración del ancla en off>"
 
+        if i == 1:
+            ost_hint = "<Spanish; GANCHO on-screen, MAYÚSCULAS, ≤7 palabras, con cifra/lugar/pregunta>"
+        else:
+            ost_hint = "<Spanish; texto on-screen, ≤7 palabras, refuerza la escena, o vacío>"
         scenes.append(
             f'  "escena_{i}": {{\n'
             f'    "imagen_prompt": "{img_hint}",\n'
             f'    "motion_prompt": "<English; motion description; ends with style suffix>",\n'
             f'    "audio_script": "{audio_hint}",\n'
+            f'    "on_screen_text": "{ost_hint}",\n'
             f'    "emotion": "<auto/neutral/happy/sad/angry/fearful/disgusted/surprised/calm/fluent>"\n'
             f'  }}'
         )
@@ -338,6 +380,7 @@ class ScriptWriter:
         mode: Optional[str] = None,
         num_scenes: Optional[int] = None,
         target_duration_s: Optional[int] = None,
+        credibility: Optional[float] = None,
     ) -> Script:
         """Write a script.
 
@@ -375,6 +418,26 @@ class ScriptWriter:
             secs_per_scene = 7
 
         middle_last = max(2, self.scene_count - 1)
+
+        _news_type = classify_news_type(item)
+        _hook_tpl = HOOK_TEMPLATES.get(_news_type, HOOK_TEMPLATES["human"])
+        hook_guidance = (
+            f"GANCHO SUGERIDO (tipo={_news_type}): adapta esta plantilla al hecho real "
+            f"para el audio_script y el on_screen_text de la escena 1 → «{_hook_tpl}». "
+            f"Una sola idea, con cifra/lugar/pregunta. No rompas la promesa después."
+        )
+
+        if credibility is not None and credibility >= 0.7:
+            credibility_rule = (
+                "CREDIBILIDAD ALTA: puedes usar lenguaje absoluto verificado "
+                "(\"CONFIRMADO\", \"CLAUSURA\") siempre que el hecho esté en la fuente."
+            )
+        else:
+            credibility_rule = (
+                "CREDIBILIDAD NO VERIFICADA: usa lenguaje tentativo (\"Reportan que…\", "
+                "\"Versiones apuntan a…\"). PROHIBIDO afirmar como absoluto (\"CONFIRMADO\")."
+            )
+
         system_tpl = _SYSTEM_TEMPLATES[self.narrative_mode]
         system_prompt = system_tpl.format(
             anchor_name=anchor.name,
@@ -389,6 +452,8 @@ class ScriptWriter:
             middle_last=middle_last,
             words_per_scene=words_per_scene,
             secs_per_scene=secs_per_scene,
+            hook_guidance=hook_guidance,
+            credibility_rule=credibility_rule,
         )
 
         scene_template = _build_scene_template(self.scene_count, self.narrative_mode)
@@ -425,6 +490,8 @@ class ScriptWriter:
         except json.JSONDecodeError as e:
             logger.error(f"Script JSON parse failed: {e}\nRaw: {text[:500]}")
             raise
+
+        _normalize_scenes(scenes)
 
         # Validate that Claude produced the expected number of scenes.
         actual = len([k for k in scenes if k.startswith("escena_")])

@@ -65,6 +65,20 @@ class BrandingConfig:
         return BrandStyle(**kwargs)
 
 
+def _still_scene_filter(v_in: int, idx: int, dur: float, width: int, height: int, fps: int) -> str:
+    """Filtro por-escena para un still: scale 2x + zoompan push lento + pad → [vidx].
+
+    Reusa la expresión de _render_ken_burns para que ningún frame quede estático.
+    """
+    frames = max(1, int(dur * fps))
+    return (
+        f"[{v_in}:v]scale={width*2}:{height*2}:flags=lanczos,"
+        f"zoompan=z='min(zoom+0.0008,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"d={frames}:s={width}x{height}:fps={fps},"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]"
+    )
+
+
 class VideoCompositor:
     """Compose video from images and audio using FFmpeg"""
 
@@ -74,6 +88,8 @@ class VideoCompositor:
         news_title: str = "",
         news_source: str = "",
         anchor=None,
+        target_lufs: float = -14.0,
+        true_peak: float = -1.5,
     ):
         self.config = config or BrandingConfig(
             colors={
@@ -86,6 +102,8 @@ class VideoCompositor:
         self.news_title = news_title or "Noticias QR"
         self.news_source = news_source or self.style.tagline
         self.anchor = anchor   # AnchorCharacter or None
+        self._lufs = float(target_lufs)
+        self._tp = float(true_peak)
         self.work_dir = Path("video_work")
         self.output_dir = Path("video_output")
         self.work_dir.mkdir(exist_ok=True)
@@ -106,6 +124,9 @@ class VideoCompositor:
             logger.info("✅ FFmpeg & FFprobe found")
         except Exception as e:
             raise RuntimeError(f"FFmpeg not found: {e}. Install: brew install ffmpeg")
+
+    def _loudnorm(self) -> str:
+        return f"loudnorm=I={self._lufs}:TP={self._tp}:LRA=11"
 
     def compose_with_audio(self, elementos: Dict[str, Dict],
                           background_music: Optional[str] = None,
@@ -216,7 +237,7 @@ class VideoCompositor:
                 fade_start = max(0.1, audio_dur - 0.4)
                 audio_filter = (
                     "[1:a]aresample=48000,"
-                    "loudnorm=I=-14:TP=-1.0:LRA=11,"
+                    f"{self._loudnorm()},"
                     f"afade=t=out:st={fade_start:.3f}:d=0.4,"
                     "adelay=300|300,apad[aout]"
                 )
@@ -306,8 +327,7 @@ class VideoCompositor:
             v_in = idx * 2
             a_in = idx * 2 + 1
             filter_parts.append(
-                f"[{v_in}:v]scale={self.style.width}:{self.style.height}:force_original_aspect_ratio=decrease,"
-                f"pad={self.style.width}:{self.style.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={self.style.fps}[v{idx}]"
+                _still_scene_filter(v_in, idx, scenes[idx][2], self.style.width, self.style.height, self.style.fps)
             )
             concat_inputs.append(f"[v{idx}][{a_in}:a]")
         filter_parts.append(
@@ -320,6 +340,7 @@ class VideoCompositor:
             "-filter_complex", filter_complex,
             "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
             str(output_video),
         ]
@@ -527,7 +548,7 @@ class VideoCompositor:
         cmd = [
             FFMPEG_BIN, "-y",
             "-i", audio_path,
-            "-af", "loudnorm=I=-14:TP=-1.0:LRA=11",
+            "-af", self._loudnorm(),
             output_path
         ]
 
@@ -605,7 +626,7 @@ class VideoCompositor:
             fade_start = max(0.1, dur_s - 0.6)
             af_chain_parts.append(f"afade=t=out:st={fade_start:.3f}:d=0.6")
         # Always apply loudnorm at export for consistency.
-        af_chain_parts.append("loudnorm=I=-14:TP=-1.0:LRA=11")
+        af_chain_parts.append(self._loudnorm())
         af_chain = ",".join(af_chain_parts)
 
         cmd = [

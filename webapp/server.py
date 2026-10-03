@@ -334,8 +334,15 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 cfg.vertical = _kw["vertical"]
             if _kw.get("scenes") and not opts.get("scene_count"):
                 cfg.scene_count = _kw["scenes"]
+            if _kw.get("duration_target_s") and not opts.get("scene_duration_secs"):
+                from video_config import scene_duration_from_target
+                cfg.scene_duration_secs = scene_duration_from_target(
+                    _kw["duration_target_s"], cfg.scene_count
+                )
             if _kw.get("video_model") and not opts.get("video_model"):
                 cfg.video_model = _kw["video_model"]
+            if _kw.get("virality_min_score") and not opts.get("virality_min_score"):
+                cfg.virality_min_score = _kw["virality_min_score"]
             logger.info(f"✅ ChannelConfig aplicado: {_channel_id} → modo={cfg.narrative_mode} estilo={cfg.style}")
         except Exception as _ce:
             logger.warning(f"ChannelConfig '{_channel_id}' no pudo cargarse: {_ce} — usando cfg por defecto")
@@ -368,7 +375,10 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 scene_count=cfg.scene_count,
                 narrative_mode=cfg.narrative_mode,
             )
-            script = await asyncio.to_thread(writer.write, item, anchor)
+            _cred = item_dict.get("_credibility")
+            script = await asyncio.to_thread(
+                lambda: writer.write(item, anchor, credibility=_cred)
+            )
 
             # Persist script artifact
             script_path = artifacts_dir / "script.json"
@@ -447,7 +457,8 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
             # Build cover params if requested
             cover_params = None
             if cfg.generate_cover and style_obj:
-                cover_text = item.title[:60]
+                from cover_text import cover_text_for
+                cover_text = cover_text_for(script, item)
                 cover_params = {
                     "news_title": item.title,
                     "anchor": anchor,
@@ -473,6 +484,8 @@ async def run_video_pipeline(job_id: str, item_dict: Dict[str, Any]) -> None:
                 news_title=item.title,
                 news_source=item.source,
                 anchor=anchor,
+                target_lufs=cfg.target_loudness_lufs,
+                true_peak=cfg.true_peak_db,
             )
             composed = await asyncio.to_thread(compositor.compose_with_audio, elementos)
             result = await asyncio.to_thread(compositor.export_mp4, composed)
@@ -674,8 +687,15 @@ async def run_pipeline_phase_a(job_id: str, item_dict: Dict[str, Any]) -> None:
                 cfg.vertical = _kw["vertical"]
             if _kw.get("scenes") and not opts.get("scene_count"):
                 cfg.scene_count = _kw["scenes"]
+            if _kw.get("duration_target_s") and not opts.get("scene_duration_secs"):
+                from video_config import scene_duration_from_target
+                cfg.scene_duration_secs = scene_duration_from_target(
+                    _kw["duration_target_s"], cfg.scene_count
+                )
             if _kw.get("video_model") and not opts.get("video_model"):
                 cfg.video_model = _kw["video_model"]
+            if _kw.get("virality_min_score") and not opts.get("virality_min_score"):
+                cfg.virality_min_score = _kw["virality_min_score"]
             logger.info(f"✅ [PhaseA] ChannelConfig: {_ch_id} → modo={cfg.narrative_mode} estilo={cfg.style}")
         except Exception as _ce:
             logger.warning(f"[PhaseA] ChannelConfig '{_ch_id}' falló: {_ce}")
@@ -706,7 +726,10 @@ async def run_pipeline_phase_a(job_id: str, item_dict: Dict[str, Any]) -> None:
                 scene_count=cfg.scene_count,
                 narrative_mode=cfg.narrative_mode,
             )
-            script = await asyncio.to_thread(writer.write, item, anchor)
+            _cred = item_dict.get("_credibility")
+            script = await asyncio.to_thread(
+                lambda: writer.write(item, anchor, credibility=_cred)
+            )
 
             script_path = artifacts_dir / "script.json"
             script_path.write_text(_json.dumps({
@@ -966,13 +989,14 @@ async def run_pipeline_phase_b(job_id: str) -> None:
 
             cover_params = None
             if cfg.generate_cover and style_obj:
+                from cover_text import cover_text_from_scenes
                 cover_params = {
                     "news_title": news_title,
                     "anchor": anchor,
                     "style": style_obj,
                     "narrative_mode": cfg.narrative_mode,
                     "brand_style": brand_style_obj,
-                    "cover_text": news_title[:60],
+                    "cover_text": cover_text_from_scenes(scenes_raw, news_title),
                     "filename": f"cover_{job_id}.jpg",
                     "ffmpeg_bin": __import__("video_compositor").FFMPEG_BIN,
                 }
@@ -1001,6 +1025,8 @@ async def run_pipeline_phase_b(job_id: str) -> None:
                 news_title=news_title,
                 news_source=news_source,
                 anchor=anchor,
+                target_lufs=cfg.target_loudness_lufs,
+                true_peak=cfg.true_peak_db,
             )
             composed = await asyncio.to_thread(compositor.compose_with_audio, elementos)
             result = await asyncio.to_thread(compositor.export_mp4, composed)
@@ -1078,6 +1104,22 @@ async def run_pipeline_phase_b(job_id: str) -> None:
 
             cover_path = elementos.get("cover")
 
+            # ---- Gate de viralidad ----
+            from virality_scorer import score_virality, finalize_virality
+            _final_video = music_video_path or overlays_video_path or str(archived)
+            _scenes_for_vir = (load_state()["jobs"].get(job_id) or {}).get("scenes", {})
+            virality_report = score_virality(
+                _scenes_for_vir,
+                duration_secs=quality_report.duration_secs or 0,
+                has_audio=quality_report.has_audio,
+                news_source=news_source,
+                min_score=getattr(cfg, "virality_min_score", 65),
+            )
+            virality_status, virality_report = await asyncio.to_thread(
+                finalize_virality, virality_report, _final_video,
+                getattr(cfg, "virality_min_score", 65),
+            )
+
             def mark_done_b(s):
                 job_entry = s["jobs"][job_id]
                 job_entry["video_path"] = str(archived)
@@ -1094,6 +1136,7 @@ async def run_pipeline_phase_b(job_id: str) -> None:
                     "audio_codec": quality_report.audio_codec,
                     "audio": quality_report.audio,
                 }
+                job_entry["virality"] = virality_report.to_dict()
                 if cover_path:
                     job_entry["cover_path"] = cover_path
                 if job_overlays_dicts:
@@ -1109,16 +1152,20 @@ async def run_pipeline_phase_b(job_id: str) -> None:
                 job_entry["publication_checklist"] = checklist.to_dict()
 
                 uses_test_asset = bool(music_mix_report and music_mix_report.is_test_asset)
-                if cfg.require_manual_approval and uses_test_asset:
+                _vir_block = virality_status == "needs_review"
+                if (cfg.require_manual_approval and uses_test_asset) or _vir_block:
                     job_entry["status"] = "needs_review"
-                    job_entry["needs_review_reason"] = (
-                        "Este video usa música de prueba. Reemplazar antes de publicar."
-                    )
-                    _append_event(job_entry, "needs_review",
-                                  "Requiere revisión: música de prueba activa")
+                    reasons = []
+                    if cfg.require_manual_approval and uses_test_asset:
+                        reasons.append("música de prueba")
+                    if _vir_block:
+                        gf = virality_report.gate_failures
+                        reasons.append("viralidad baja: " + (", ".join(gf) if gf else f"score {virality_report.score}/100"))
+                    job_entry["needs_review_reason"] = "; ".join(reasons)
+                    _append_event(job_entry, "needs_review", "Requiere revisión: " + "; ".join(reasons))
                 else:
                     job_entry["status"] = "done"
-                    _append_event(job_entry, "done", "Video generado exitosamente")
+                    _append_event(job_entry, "done", f"Video generado (viralidad {virality_report.score}/100)")
 
                 arts = job_entry.get("run_artifacts", {})
                 arts["final_video_path"] = str(archived)
@@ -1270,6 +1317,7 @@ async def index(request: Request, _: None = Depends(require_auth)):
         "video_models": [
             ("seedance-2-pro", "Seedance 2.0 Pro (~$0.40/escena)"),
             ("seedance-1-pro", "Seedance 1 Pro (~$0.25/escena)"),
+            ("higgsfield-seedance-2", "Higgsfield Seedance 2.0 (vía CLI · fallos auto-reembolsan)"),
             ("veo-3-lite", "Veo 3.1 lite (~$0.50/escena) [experimental]"),
             ("disabled", "Sin video — solo imágenes (~$0.02/escena)"),
         ],
@@ -1316,8 +1364,8 @@ async def update_settings(
             "vertical": vertical == "on",
             "narrative_mode": narrative_mode,
             "scene_count": n_scenes,
-            "video_model": video_model if video_model in ("seedance-2-pro", "seedance-1-pro", "veo-3-lite", "disabled") else "seedance-2-pro",
-            "voice_model": voice_model if voice_model in ("minimax", "xtts-v2") else "minimax",
+            "video_model": video_model if video_model in ("seedance-2-pro", "seedance-1-pro", "veo-3-lite", "higgsfield-seedance-2", "disabled") else "seedance-2-pro",
+            "voice_model": voice_model if voice_model in ("minimax", "xtts-v2", "elevenlabs") else "minimax",
             "xtts_language": xtts_language if xtts_language else "es",
             "xtts_cleanup_voice": xtts_cleanup_voice == "on",
             "generate_cover": generate_cover != "off",
@@ -1381,7 +1429,8 @@ async def decide(
         # Snapshot the user's current settings so this specific job uses them
         # even if the user toggles them between dispatching and execution.
         current_settings = state.get("settings", {}) or {}
-        item_with_opts = {**item_data, "_options": {
+        from credibility import credibility_for_item
+        item_with_opts = {**item_data, "_credibility": credibility_for_item(item_data), "_options": {
             "style": current_settings.get("style", _env_default_style()),
             "lipsync": current_settings.get("lipsync", _env_flag("WEBAPP_LIPSYNC")),
             "vertical": current_settings.get("vertical", _env_flag("WEBAPP_VERTICAL")),
@@ -1964,6 +2013,8 @@ async def _run_recompose(job_id: str) -> None:
                 news_title=job.get("title", ""),
                 news_source=job.get("source", ""),
                 anchor=anchor,
+                target_lufs=cfg.target_loudness_lufs,
+                true_peak=cfg.true_peak_db,
             )
             composed = await asyncio.to_thread(compositor.compose_with_audio, elementos)
             result = await asyncio.to_thread(compositor.export_mp4, composed)
@@ -2010,6 +2061,23 @@ async def _run_recompose(job_id: str) -> None:
             except Exception as ov_exc:
                 logger.warning(f"Recompose {job_id}: overlay render failed (non-fatal): {ov_exc}")
 
+        # ---- Gate de viralidad (recompose) ----
+        from virality_scorer import score_virality, finalize_virality
+        _rc_final_video = recompose_overlays_path or str(archived_path)
+        _rc_scenes_for_vir = (load_state()["jobs"].get(job_id) or {}).get("scenes", {})
+        rc_news_source = job.get("source", "")
+        rc_virality_report = score_virality(
+            _rc_scenes_for_vir,
+            duration_secs=quality_report.duration_secs or 0,
+            has_audio=quality_report.has_audio,
+            news_source=rc_news_source,
+            min_score=getattr(cfg, "virality_min_score", 65),
+        )
+        rc_virality_status, rc_virality_report = await asyncio.to_thread(
+            finalize_virality, rc_virality_report, _rc_final_video,
+            getattr(cfg, "virality_min_score", 65),
+        )
+
         # Bump export version
         current_version = job.get("final_video_version", 1)
         new_version = current_version + 1
@@ -2018,7 +2086,6 @@ async def _run_recompose(job_id: str) -> None:
             j = s["jobs"].get(job_id)
             if not j:
                 return
-            j["status"] = "done"
             j["video_path"] = str(archived_path)
             j["final_video_version"] = new_version
             j["finished"] = datetime.now().isoformat()
@@ -2027,6 +2094,7 @@ async def _run_recompose(job_id: str) -> None:
                 "approved": quality_report.approved_for_export,
                 "blocking_issues": quality_report.blocking_issues,
             }
+            j["virality"] = rc_virality_report.to_dict()
             if recompose_overlays_dicts:
                 j["overlays"] = recompose_overlays_dicts
             if recompose_overlays_path:
@@ -2037,8 +2105,16 @@ async def _run_recompose(job_id: str) -> None:
             if recompose_overlays_path:
                 arts["overlays_video_path"] = recompose_overlays_path
             j["run_artifacts"] = arts
-            _append_event(j, "recompose_done",
-                f"Recomposición completada (v{new_version}) score={quality_report.overall_score}")
+            if rc_virality_status == "needs_review":
+                j["status"] = "needs_review"
+                gf = rc_virality_report.gate_failures
+                reason = "viralidad baja: " + (", ".join(gf) if gf else f"score {rc_virality_report.score}/100")
+                j["needs_review_reason"] = reason
+                _append_event(j, "needs_review", "Requiere revisión: " + reason)
+            else:
+                j["status"] = "done"
+                _append_event(j, "recompose_done",
+                    f"Recomposición completada (v{new_version}) score={quality_report.overall_score} viralidad={rc_virality_report.score}/100")
         update_state(_save_recompose)
 
     except Exception as e:

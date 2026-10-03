@@ -53,7 +53,7 @@ class BrandConfig(BaseModel):
 
 class PipelineConfig(BaseModel):
     scenes: int = Field(default=6, ge=3, le=8)
-    duration_target_s: int = Field(default=60, ge=15, le=90)
+    duration_target_s: int = Field(default=25, ge=15, le=90)
     narrative_mode: Literal[
         "anchor_camera", "voiceover_only", "hybrid_storytelling"
     ] = "anchor_camera"
@@ -74,9 +74,10 @@ class FeaturesConfig(BaseModel):
 
 class ExportConfig(BaseModel):
     lufs_target: int = -14
-    true_peak_dbtp: float = -1.0
+    true_peak_dbtp: float = -1.5
     formats: List[str] = Field(default_factory=lambda: ["mp4_1080p"])
     max_per_video_usd: float = 2.00
+    virality_min_score: int = 65
 
 
 # ── Config principal ─────────────────────────────────────────────────────────
@@ -186,6 +187,7 @@ class ChannelConfig(BaseModel):
             "duration_target_s": self.pipeline.duration_target_s,
             "lufs_target": self.export.lufs_target,
             "pexels_first": self.pipeline.pexels_first,
+            "virality_min_score": self.export.virality_min_score,
         }
 
     @property

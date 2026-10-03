@@ -73,13 +73,16 @@ class VideoConfig:
     voice_volume_db: float = 0.0          # narration voice level (dB)
     ducking_enabled: bool = True          # lower music when voice is present
     ducking_reduction_db: float = -10.0   # extra db reduction when ducking
-    target_loudness_lufs: float = -16.0   # EBU R128 target loudness
+    target_loudness_lufs: float = -14.0   # EBU R128 target loudness
     true_peak_db: float = -1.5            # true peak ceiling
 
     # ---- Presets / approval (M14) ----
     require_manual_approval: bool = False   # if True, job moves to needs_review after done
     quality_preset: str = ""               # "high_quality" | "" (reserved for future checks)
     applied_preset: str = ""               # ID of the preset used, for auditability
+
+    # ---- Virality gate ----
+    virality_min_score: int = 65          # mínimo para band "borderline" → done; <65 → needs_review
 
     # ---- Internal (derived / set by validate_and_fix) ----
     _video_aspect_ratio: str = field(default="", init=False, repr=False)
@@ -161,11 +164,12 @@ class VideoConfig:
             voice_volume_db=float(opts.get("voice_volume_db", 0.0)),
             ducking_enabled=bool(opts.get("ducking_enabled", True)),
             ducking_reduction_db=float(opts.get("ducking_reduction_db", -10.0)),
-            target_loudness_lufs=float(opts.get("target_loudness_lufs", -16.0)),
+            target_loudness_lufs=float(opts.get("target_loudness_lufs", -14.0)),
             true_peak_db=float(opts.get("true_peak_db", -1.5)),
             require_manual_approval=bool(opts.get("require_manual_approval", False)),
             quality_preset=opts.get("quality_preset", ""),
             applied_preset=opts.get("applied_preset", ""),
+            virality_min_score=int(opts.get("virality_min_score", 65)),
         )
 
 
@@ -228,14 +232,7 @@ VALIDATION_RULES: List[Callable[[VideoConfig], ValidationResult]] = [
         "block",
         "scene_count debe estar entre 3 y 8.",
     ),
-    # ElevenLabs is registered but not implemented — block before any API spend
-    _rule(
-        "elevenlabs_not_implemented",
-        lambda c: c.voice_model == "elevenlabs",
-        "block",
-        "ElevenLabs está registrado pero todavía no está implementado en este pipeline. Usa minimax por ahora.",
-    ),
-    # voice_model validation (runs after elevenlabs block)
+    # voice_model validation
     _rule(
         "voice_model_known",
         lambda c: c.voice_model not in ("minimax", "gemini-tts", "elevenlabs"),
@@ -254,7 +251,7 @@ VALIDATION_RULES: List[Callable[[VideoConfig], ValidationResult]] = [
     # video_model validation
     _rule(
         "video_model_known",
-        lambda c: c.video_model not in ("seedance-1-pro", "seedance-2-pro", "veo-3-lite", "disabled"),
+        lambda c: c.video_model not in VIDEO_MODELS,
         "auto_fix",
         "video_model desconocido; usando seedance-2-pro.",
         lambda c: setattr(c, "video_model", "seedance-2-pro"),
@@ -364,3 +361,10 @@ def validate_and_fix(cfg: VideoConfig) -> VideoConfig:
             # both "auto_fix" and "warn" emit a WARNING
             logger.warning(f"[video_config:{result.rule}] {result.message}")
     return cfg
+
+
+def scene_duration_from_target(target_s: int, scene_count: int) -> int:
+    """Deriva duración por escena de la duración objetivo, con clamps 3–15s."""
+    if scene_count <= 0:
+        return 8
+    return max(3, min(15, round(target_s / scene_count)))

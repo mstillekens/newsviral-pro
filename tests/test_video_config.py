@@ -52,14 +52,13 @@ def test_video_aspect_ratio_derived_from_vertical():
     assert VideoConfig(vertical=False).video_aspect_ratio == "16:9"
 
 
-# ---------- ElevenLabs block ----------
+# ---------- ElevenLabs (now implemented) ----------
 
-def test_elevenlabs_blocks_validation():
+def test_elevenlabs_passes_validation():
+    # ElevenLabs is now implemented — validate_and_fix must not raise.
     cfg = VideoConfig(voice_model="elevenlabs")
-    with pytest.raises(ValidationError) as exc_info:
-        validate_and_fix(cfg)
-    assert "ElevenLabs" in str(exc_info.value)
-    assert "elevenlabs_not_implemented" in str(exc_info.value)
+    result = validate_and_fix(cfg)
+    assert result.voice_model == "elevenlabs"
 
 
 def test_minimax_passes_validation():
@@ -196,6 +195,26 @@ def test_truncate_cover_text_over_limit():
     result = truncate_cover_text("one two three four five six seven eight")
     assert result == "one two three four five six"
     assert len(result.split()) == 6
+
+
+# ---------- VideoCompositor loudnorm helper ----------
+
+def test_scene_duration_from_target():
+    from video_config import scene_duration_from_target
+    # 25s / 5 escenas = 5s/escena
+    assert scene_duration_from_target(25, 5) == 5
+    # clamp inferior 3s (escenas <3s degradan Seedance)
+    assert scene_duration_from_target(12, 8) == 3
+    # clamp superior 15s
+    assert scene_duration_from_target(90, 3) == 15
+
+
+def test_compositor_loudnorm_filter_uses_targets():
+    from video_compositor import VideoCompositor
+    c = VideoCompositor.__new__(VideoCompositor)  # bypass ffmpeg check
+    c._lufs = -14.0
+    c._tp = -1.5
+    assert c._loudnorm() == "loudnorm=I=-14.0:TP=-1.5:LRA=11"
 
 
 def test_truncate_cover_text_empty():

@@ -345,7 +345,7 @@ class TestVideoConfigAudioFields:
         assert cfg.voice_volume_db == 0.0
         assert cfg.ducking_enabled is True
         assert cfg.ducking_reduction_db == -10.0
-        assert cfg.target_loudness_lufs == -16.0
+        assert cfg.target_loudness_lufs == -14.0
         assert cfg.true_peak_db == -1.5
 
     def test_audio_fields_persist_via_options_dict(self):

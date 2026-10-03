@@ -82,6 +82,18 @@ OVERLAY_STYLES: Dict[str, Dict] = {
         "boxcolor": "0xCC0000@0.90",
         "boxborderw": 10,
     },
+    "tiktok_kinetic": {
+        "fontcolor": "white",
+        "bordercolor": "black",
+        "borderw": 5,
+        "shadowcolor": "0x000000@0.6",
+        "shadowx": 2,
+        "shadowy": 2,
+        "box": 0,
+        "boxcolor": "0x000000@0.0",
+        "boxborderw": 0,
+        "animate": True,
+    },
 }
 
 _DEFAULT_FONT_FALLBACK = "/System/Library/Fonts/Supplemental/Arial.ttf"
@@ -166,6 +178,12 @@ def build_drawtext_filter(
         parts.append(f"box=1")
         parts.append(f"boxcolor={style_cfg['boxcolor']}")
         parts.append(f"boxborderw={style_cfg['boxborderw']}")
+
+    if style_cfg.get("animate"):
+        # fade-in 150ms desde el inicio del overlay
+        parts.append(
+            f"alpha='if(lt(t\\,{start:.3f}+0.15)\\,(t-{start:.3f})/0.15\\,1)'"
+        )
 
     return ":".join(parts)
 
